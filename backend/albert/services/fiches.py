@@ -121,7 +121,9 @@ def fiche_dict(session: Session, f: Fiche, complet: bool = True) -> dict[str, An
 
 def lister(session: Session, q: Optional[str] = None, client_id: Optional[str] = None,
            jour: Any = None, du: Any = None, au: Any = None, statut: Optional[str] = None,
-           espace: Optional[str] = None, periode: str = "a_venir", limite: int = 50, decalage: int = 0) -> list[Fiche]:
+           espace: Optional[str] = None, periode: str = "a_venir", limite: int = 50, decalage: int = 0,
+           sans_annulees: bool = False) -> list[Fiche]:
+    """`sans_annulees` : écarte les fiches annulées, sauf si on demande justement le statut « annulee »."""
     stmt = select(Fiche).options(selectinload(Fiche.lignes))
     if jour:
         stmt = stmt.where(Fiche.date == lire_date(jour))
@@ -139,6 +141,8 @@ def lister(session: Session, q: Optional[str] = None, client_id: Optional[str] =
         stmt = stmt.where(Fiche.client_id == clients.obtenir(session, client_id).id)
     if statut:
         stmt = stmt.where(Fiche.statut == statut)
+    elif sans_annulees:
+        stmt = stmt.where(Fiche.statut != "annulee")
     if espace:
         stmt = stmt.where(Fiche.espace == espace)
     descendant = periode == "passees" and not (jour or du or au)

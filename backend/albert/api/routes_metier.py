@@ -39,10 +39,12 @@ def creer_client(donnees: dict = Body(...), acteur: Acteur = Depends(acteur_conn
 def lire_client(client_id: str, acteur: Acteur = Depends(acteur_connecte), session: Session = Depends(session_db)):
     acteur.exiger("fiches")
     c = clients.obtenir(session, client_id)
+    toutes = fiches.lister(session, client_id=str(c.id), periode="toutes", limite=500)
     return {
         **clients.client_dict(c),
-        "fiches": [fiches.fiche_dict(session, f, complet=False)
-                   for f in fiches.lister(session, client_id=str(c.id), periode="toutes", limite=200)],
+        # Les annulées sont dans l'onglet « Annulées » de la page Fiches : ici seulement leur nombre.
+        "fiches": [fiches.fiche_dict(session, f, complet=False) for f in toutes if f.statut != "annulee"][:200],
+        "fiches_annulees": sum(1 for f in toutes if f.statut == "annulee"),
         "devis": [devis_service.devis_dict(session, d) for d in devis_service.lister(session, client_id=str(c.id))],
         "bons": [bons_service.bon_dict(session, b) for b in bons_service.lister(session, client_id=str(c.id))],
     }
@@ -72,7 +74,9 @@ def lister_fiches(q: Optional[str] = None, client_id: Optional[str] = None, jour
                   espace: Optional[str] = None, periode: str = "a_venir", limite: int = 100, decalage: int = 0,
                   acteur: Acteur = Depends(acteur_connecte), session: Session = Depends(session_db)):
     acteur.exiger("fiches")
-    liste = fiches.lister(session, q, client_id, jour, du, au, statut, espace, periode, min(limite, 500), decalage)
+    # Les fiches annulées n'apparaissent que si on les demande (onglet « Annulées » : statut=annulee).
+    liste = fiches.lister(session, q, client_id, jour, du, au, statut, espace, periode, min(limite, 500), decalage,
+                          sans_annulees=True)
     return [fiches.fiche_dict(session, f, complet=False) for f in liste]
 
 

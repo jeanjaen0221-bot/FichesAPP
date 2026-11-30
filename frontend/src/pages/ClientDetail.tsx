@@ -4,7 +4,7 @@ import { api, Echec, formatJour } from '../api'
 import { Alertes, Champ, EnTete, Erreur, Statut, useAction } from '../composants/ui'
 import type { Bon, Client, Devis, Fiche } from '../types'
 
-type Detail = Client & { fiches: Fiche[]; devis: Devis[]; bons: Bon[] }
+type Detail = Client & { fiches: Fiche[]; fiches_annulees?: number; devis: Devis[]; bons: Bon[] }
 
 const VIDE: Partial<Client> = { type: 'particulier', nom: '', pays: 'Belgique', langue: 'fr' }
 const CHAMPS: { cle: keyof Client; libelle: string; type?: string }[] = [
@@ -116,6 +116,12 @@ export default function ClientDetail() {
               ))}
               {detail.fiches.length === 0 && <li className="muet">Aucune fiche.</li>}
             </ul>
+            {!!detail.fiches_annulees && (
+              <p className="aide">
+                <Link to={`/fiches?vue=annulees&q=${encodeURIComponent(detail.nom)}`}>{detail.fiches_annulees} fiche(s) annulée(s)</Link>
+                {' '}dans l'onglet Annulées.
+              </p>
+            )}
           </section>
           <section className="carte">
             <h2>Devis et bons</h2>

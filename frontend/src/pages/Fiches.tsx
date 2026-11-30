@@ -159,6 +159,7 @@ export default function Fiches() {
     setParams(suivant)
   }
 
+  // Le serveur n'envoie les annulées que dans l'onglet « Annulées » ; le filtre reste par sûreté.
   const toutes = (fiches ?? []).filter((f) => (annulees ? !actif(f) : actif(f)))
   const visibles = aCompleter ? toutes.filter((f) => actif(f) && f.alertes.length > 0) : toutes
   const parJour = new Map<string, Fiche[]>()
