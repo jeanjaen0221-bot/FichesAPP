@@ -172,3 +172,25 @@ def test_texte_special_dans_le_pdf(http_admin):
     texte = PdfReader(io.BytesIO(pdf.content)).pages[0].extract_text()
     assert "Dupont & Fils <SA>" in texte and "Steak <saignant>" in texte and "sans sel & poivre" in texte
     assert "&" not in pdf.headers["content-disposition"].split("filename=")[1]
+
+
+def test_fiches_annulees_seulement_dans_leur_onglet(session, admin, http_admin):
+    from albert.models import Fiche
+
+    client = http_admin.post("/api/clients", json={"nom": "Marie Annulée", "email": "m@exemple.be"}).json()
+    ids = []
+    for heure in ("12:00", "19:30"):
+        r = http_admin.post("/api/fiches", json={"client_id": client["id"], "date": "2030-06-12", "heure": heure,
+                                                  "couverts": 4, "formule_repas": "3 services"})
+        ids.append(r.json()["id"])
+    annulee = session.get(Fiche, __import__("uuid").UUID(ids[1]))
+    annulee.statut, annulee.motif_annulation = "annulee", "client"
+    session.commit()
+
+    for periode in ("a_venir", "toutes"):
+        liste = http_admin.get("/api/fiches", params={"periode": periode}).json()
+        assert [f["id"] for f in liste if f["client"]["id"] == client["id"]] == [ids[0]]
+    onglet = http_admin.get("/api/fiches", params={"periode": "toutes", "statut": "annulee"}).json()
+    assert [f["id"] for f in onglet] == [ids[1]]
+    detail = http_admin.get(f"/api/clients/{client['id']}").json()
+    assert [f["id"] for f in detail["fiches"]] == [ids[0]] and detail["fiches_annulees"] == 1
