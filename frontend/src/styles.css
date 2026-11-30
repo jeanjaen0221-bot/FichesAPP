@@ -285,3 +285,4 @@ button.chiffre { cursor: pointer; }
   .fiche-lignes span { max-width: 100%; }
   .puces-filtres .espace-gauche { margin-left: 0; }
 }
+.onglets-fiches { margin-bottom: 12px; align-self: flex-start; width: fit-content; }

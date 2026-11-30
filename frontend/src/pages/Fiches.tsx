@@ -138,12 +138,19 @@ export default function Fiches() {
   const statut = params.get('statut') ?? ''
   const jour = params.get('jour') ?? ''
   const aCompleter = params.get('a_completer') === '1'
+  // Les fiches annulées ne se mélangent plus aux autres : elles ont leur onglet « Annulées ».
+  const annulees = params.get('vue') === 'annulees'
   const [q, setQ] = useState(params.get('q') ?? '')
 
   const { donnees: fiches, erreur, chargement } = useCharger(
-    () => api.get<Fiche[]>('/api/fiches', { periode, espace, statut, jour, q: params.get('q') ?? '' }),
-    [periode, espace, statut, jour, params.get('q')],
+    () => api.get<Fiche[]>('/api/fiches', annulees
+      ? { periode: 'toutes', espace, statut: 'annulee', q: params.get('q') ?? '', limite: '500' }
+      : { periode, espace, statut, jour, q: params.get('q') ?? '' }),
+    [annulees, periode, espace, statut, jour, params.get('q')],
   )
+  const { donnees: listeAnnulees } = useCharger(
+    () => api.get<Fiche[]>('/api/fiches', { periode: 'toutes', statut: 'annulee', limite: '500' }), [])
+  const nbAnnulees = listeAnnulees?.length ?? 0
 
   const changer = (cle: string, valeur: string) => {
     const suivant = new URLSearchParams(params)
@@ -152,7 +159,7 @@ export default function Fiches() {
     setParams(suivant)
   }
 
-  const toutes = fiches ?? []
+  const toutes = (fiches ?? []).filter((f) => (annulees ? !actif(f) : actif(f)))
   const visibles = aCompleter ? toutes.filter((f) => actif(f) && f.alertes.length > 0) : toutes
   const parJour = new Map<string, Fiche[]>()
   for (const f of visibles) parJour.set(f.date, [...(parJour.get(f.date) ?? []), f])
@@ -170,7 +177,16 @@ export default function Fiches() {
         <Link className="bouton principal" to="/fiches/nouvelle">+ Nouvelle fiche</Link>
       </EnTete>
 
-      <div className="chiffres">
+      <div className="segments onglets-fiches" role="tablist" aria-label="Fiches">
+        <button className={!annulees ? 'choisi' : ''} onClick={() => changer('vue', '')}>Fiches</button>
+        <button className={annulees ? 'choisi' : ''} onClick={() => {
+          const suivant = new URLSearchParams()
+          suivant.set('vue', 'annulees')
+          setParams(suivant)
+        }}>Annulées{nbAnnulees > 0 && ` (${nbAnnulees})`}</button>
+      </div>
+
+      {!annulees && <div className="chiffres">
         <div className="chiffre"><b>{chiffres.fiches}</b><span>fiches</span></div>
         <div className="chiffre"><b>{chiffres.couverts}</b><span>couverts</span></div>
         <button
@@ -187,7 +203,7 @@ export default function Fiches() {
         >
           <b>{chiffres.brouillons}</b><span>brouillons</span>
         </button>
-      </div>
+      </div>}
 
       <div className="barre-filtres">
         <form className="recherche" onSubmit={(e) => { e.preventDefault(); changer('q', q.trim()) }}>
@@ -195,7 +211,7 @@ export default function Fiches() {
           <input placeholder="Chercher un client, un contact…" value={q} onChange={(e) => setQ(e.target.value)}
                  onBlur={() => q.trim() !== (params.get('q') ?? '') && changer('q', q.trim())} />
         </form>
-        <div className="segments" role="group" aria-label="Période">
+        {!annulees && <div className="segments" role="group" aria-label="Période">
           {PERIODES.map((p) => (
             <button key={p.cle} className={!jour && periode === p.cle ? 'choisi' : ''} onClick={() => {
               const suivant = new URLSearchParams(params)
@@ -207,19 +223,19 @@ export default function Fiches() {
           <button className={jour === aujourdhui() ? 'choisi' : ''} onClick={() => changer('jour', jour === aujourdhui() ? '' : aujourdhui())}>
             Aujourd'hui
           </button>
-        </div>
-        <input type="date" value={jour} onChange={(e) => changer('jour', e.target.value)} title="Un jour précis" />
+        </div>}
+        {!annulees && <input type="date" value={jour} onChange={(e) => changer('jour', e.target.value)} title="Un jour précis" />}
       </div>
 
       <div className="puces-filtres">
-        <span className="muet">Statut</span>
-        <button className={`puce${statut === '' ? ' active' : ''}`} onClick={() => changer('statut', '')}>Tous</button>
-        {references?.statuts_fiche.map((s) => (
+        {!annulees && <span className="muet">Statut</span>}
+        {!annulees && <button className={`puce${statut === '' ? ' active' : ''}`} onClick={() => changer('statut', '')}>Tous</button>}
+        {!annulees && references?.statuts_fiche.filter((s) => s.cle !== 'annulee').map((s) => (
           <button key={s.cle} className={`puce${statut === s.cle ? ' active' : ''}`} onClick={() => changer('statut', statut === s.cle ? '' : s.cle)}>
             {s.libelle}
           </button>
         ))}
-        <span className="muet espace-gauche">Espace</span>
+        <span className={`muet${annulees ? '' : ' espace-gauche'}`}>Espace</span>
         <button className={`puce${espace === '' ? ' active' : ''}`} onClick={() => changer('espace', '')}>Tous</button>
         {references?.espaces.map((e) => (
           <button key={e} className={`puce${espace === e ? ' active' : ''}`} onClick={() => changer('espace', espace === e ? '' : e)}>{e}</button>
@@ -230,14 +246,15 @@ export default function Fiches() {
       <Chargement actif={chargement && !fiches} />
       {fiches && visibles.length === 0 && (
         <div className="vide">
-          <p>{aCompleter ? 'Aucune fiche à compléter. 👍' : 'Aucune fiche pour ces filtres.'}</p>
+          <p>{annulees ? 'Aucune fiche annulée.' : aCompleter ? 'Aucune fiche à compléter. 👍' : 'Aucune fiche pour ces filtres.'}</p>
           <Link className="bouton" to="/fiches/nouvelle">Créer une fiche</Link>
         </div>
       )}
 
       {[...parJour.entries()].map(([date, liste]) => {
         const repere = reperage(date)
-        const couverts = liste.filter(actif).reduce((n, f) => n + f.couverts, 0)
+        const comptees = annulees ? liste : liste.filter(actif)
+        const couverts = comptees.reduce((n, f) => n + f.couverts, 0)
         return (
           <section key={date} className="journee">
             <header className="journee-tete">
@@ -246,9 +263,9 @@ export default function Fiches() {
                 {repere && <span className={`repere ${repere.classe}`}>{repere.texte}</span>}
               </div>
               <div className="journee-total">
-                <span><b>{liste.filter(actif).length}</b> fiche{liste.filter(actif).length > 1 ? 's' : ''}</span>
+                <span><b>{comptees.length}</b> fiche{comptees.length > 1 ? 's' : ''}{annulees && ' annulée' + (comptees.length > 1 ? 's' : '')}</span>
                 <span><b>{couverts}</b> couverts</span>
-                <button onClick={() => ouvrirPdf(`/api/jour/${date}/pdf`)}>PDF du jour</button>
+                {!annulees && <button onClick={() => ouvrirPdf(`/api/jour/${date}/pdf`)}>PDF du jour</button>}
               </div>
             </header>
             <div className="journee-fiches">
