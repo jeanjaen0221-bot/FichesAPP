@@ -118,13 +118,13 @@ def lignes_par_type(fiche: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     return par_type
 
 
-def bloc_notes(texte: Optional[str], style: ParagraphStyle) -> Paragraph:
+def bloc_notes(texte: Optional[str], style: ParagraphStyle, bordure: str = "#c4b5fd") -> Paragraph:
     """Notes encadrées. Une cellule de tableau ne se coupe pas d'une page à l'autre : des
     notes plus hautes qu'une page faisaient échouer le PDF (LayoutError), et des notes
     finissant en bas de page envoyaient le seul bas du cadre sur une feuille vide. Un
     paragraphe encadré se coupe entre deux lignes et dessine son cadre sur chaque page."""
     cadre = ParagraphStyle(
-        "notes_cadre", parent=style, borderWidth=0.6, borderColor=colors.HexColor("#c4b5fd"),
+        "notes_cadre", parent=style, borderWidth=0.6, borderColor=colors.HexColor(bordure),
         borderPadding=(6, 8, 6, 8), leftIndent=8, rightIndent=8, spaceBefore=6, spaceAfter=6,
     )
     return Paragraph(notes_html(texte), cadre)
@@ -188,6 +188,14 @@ def _styles_fiche() -> dict[str, ParagraphStyle]:
                                 textColor=colors.white, alignment=TA_RIGHT),
         "quantite": style("quantite", fontName="Helvetica-Bold", fontSize=14, leading=16, alignment=1),
         "plat": style("plat", fontSize=11.5, leading=14),
+        # Version épurée (cuisine) : mêmes tailles, en noir sur blanc.
+        "client_epure": style("client_epure", fontName="Helvetica-Bold", fontSize=22, leading=26, textColor=NOIR),
+        "date_epure": style("date_epure", fontSize=13, leading=16, textColor=NOIR),
+        "role_epure": style("role_epure", fontName="Helvetica-Bold", fontSize=11, leading=14, textColor=NOIR,
+                            alignment=TA_RIGHT),
+        "rubrique_epure": style("rubrique_epure", fontName="Helvetica-Bold", fontSize=13, leading=16, textColor=NOIR),
+        "rubrique_total_epure": style("rubrique_total_epure", fontName="Helvetica-Bold", fontSize=11, leading=16,
+                                      textColor=NOIR, alignment=TA_RIGHT),
         "titre_bloc": style("titre_bloc", fontName="Helvetica-Bold", fontSize=12, leading=15, textColor=NOIR,
                             spaceBefore=6, spaceAfter=3),
         "notes": style("notes", fontSize=11, leading=14.5),
@@ -196,10 +204,19 @@ def _styles_fiche() -> dict[str, ParagraphStyle]:
     }
 
 
-def _entete_fiche(fiche: dict[str, Any], st: dict[str, ParagraphStyle], role: str) -> Table:
+def _entete_fiche(fiche: dict[str, Any], st: dict[str, ParagraphStyle], role: str, epure: bool = False) -> Table:
     d = date.fromisoformat(fiche["date"])
-    gauche = [Paragraph(echapper(fiche["client"]["nom"]), st["client"]), Paragraph(date_longue(d), st["date"])]
-    t = Table([[gauche, Paragraph(role.upper(), st["role"])]], colWidths=[None, 4 * cm])
+    suffixe = "_epure" if epure else ""
+    gauche = [Paragraph(echapper(fiche["client"]["nom"]), st["client" + suffixe]),
+              Paragraph(date_longue(d), st["date" + suffixe])]
+    t = Table([[gauche, Paragraph(role.upper(), st["role" + suffixe])]], colWidths=[None, 4 * cm])
+    if epure:
+        t.setStyle(TableStyle([
+            ("LINEBELOW", (0, 0), (-1, -1), 2, NOIR), ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        return t
     t.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), NOIR), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10),
@@ -208,11 +225,17 @@ def _entete_fiche(fiche: dict[str, Any], st: dict[str, ParagraphStyle], role: st
     return t
 
 
-def _cases(infos: list[tuple[str, str, bool]], st: dict[str, ParagraphStyle]) -> Table:
+def _cases(infos: list[tuple[str, str, bool]], st: dict[str, ParagraphStyle], epure: bool = False) -> Table:
     """Les repères du service en cases : (étiquette, valeur, en grand)."""
     cellules = [[Paragraph(echapper(k).upper(), st["etiquette"]),
                  Paragraph(v, st["valeur_grande" if grand else "valeur"])] for k, v, grand in infos]
     t = Table([cellules], colWidths=[None] * len(cellules))
+    if epure:
+        t.setStyle(TableStyle([
+            ("LINEBELOW", (0, 0), (-1, -1), 0.8, NOIR), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (0, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ]))
+        return t
     t.setStyle(TableStyle([
         ("BOX", (0, 0), (-1, -1), 0.6, BORDURE), ("INNERGRID", (0, 0), (-1, -1), 0.6, BORDURE),
         ("BACKGROUND", (0, 0), (-1, -1), FOND), ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -222,13 +245,15 @@ def _cases(infos: list[tuple[str, str, bool]], st: dict[str, ParagraphStyle]) ->
 
 
 def _table_plats(t: str, titre: str, lignes: list[dict[str, Any]], couverts: Optional[int],
-                 st: dict[str, ParagraphStyle]) -> list:
-    """Une rubrique (Entrées, Plats…) : bandeau de couleur, quantités en gros à gauche."""
+                 st: dict[str, ParagraphStyle], epure: bool = False) -> list:
+    """Une rubrique (Entrées, Plats…) : bandeau de couleur (ou titre souligné, version épurée),
+    quantités en gros à gauche."""
     couleur = colors.HexColor(COULEURS_RUBRIQUES.get(t, "#4b5563"))
     total = sum(int(l["quantite"]) for l in lignes)
     total_texte = f"{total} / {couverts}" if couverts and lignes else (str(total) if lignes else "")
-    bandeau = Table([[Paragraph(echapper(titre), st["rubrique"]), Paragraph(total_texte, st["rubrique_total"])]],
-                    colWidths=[None, 3 * cm])
+    suffixe = "_epure" if epure else ""
+    bandeau = Table([[Paragraph(echapper(titre), st["rubrique" + suffixe]),
+                      Paragraph(total_texte, st["rubrique_total" + suffixe])]], colWidths=[None, 3 * cm])
     bandeau.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                                  ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
     data: list = [[bandeau, ""]]
@@ -238,11 +263,21 @@ def _table_plats(t: str, titre: str, lignes: list[dict[str, Any]], couverts: Opt
         texte = echapper(l["libelle"])
         commentaire = commentaire_imprime(l.get("commentaire"))
         if commentaire:
-            texte += f"<br/><font size=10 color='#b45309'>→ {echapper(commentaire)}</font>"
+            couleur_commentaire = "#374151" if epure else "#b45309"
+            texte += f"<br/><font size=10 color='{couleur_commentaire}'><i>→ {echapper(commentaire)}</i></font>"
         if l.get("choix_du_chef") or est_choix_du_chef(l["libelle"]):
             texte += f"<br/><br/><font color='#9ca3af'>{LIGNE_CHOIX_DU_CHEF}</font><br/>"
         data.append([Paragraph(str(l["quantite"]), st["quantite"]), Paragraph(texte, st["plat"])])
     tableau = Table(data, colWidths=[1.8 * cm, None])
+    if epure:
+        tableau.setStyle(TableStyle([
+            ("SPAN", (0, 0), (1, 0)), ("LINEBELOW", (0, 0), (-1, 0), 1.2, NOIR),
+            ("LINEBELOW", (0, 1), (-1, -1), 0.3, BORDURE), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, 0), 0), ("RIGHTPADDING", (0, 0), (-1, 0), 0),
+        ]))
+        return [KeepTogether([tableau]), Spacer(1, 10)]
     tableau.setStyle(TableStyle([
         ("SPAN", (0, 0), (1, 0)), ("BACKGROUND", (0, 0), (-1, 0), couleur),
         ("LINEBELOW", (0, 1), (-1, -1), 0.4, BORDURE), ("LINEAFTER", (0, 1), (0, -1), 0.4, BORDURE),
@@ -281,7 +316,7 @@ def _allergenes(cles: Iterable[str], st: dict[str, ParagraphStyle],
 
 # --------------------------------------------------------------- fiches
 
-def _alerte_allergenes(fiche: dict[str, Any], st: dict[str, ParagraphStyle]) -> list:
+def _alerte_allergenes(fiche: dict[str, Any], st: dict[str, ParagraphStyle], epure: bool = False) -> list:
     """Allergènes en haut de la fiche, dans un cadre rouge : on ne peut pas les manquer."""
     cles = list(fiche.get("allergenes") or [])
     if not cles:
@@ -295,7 +330,8 @@ def _alerte_allergenes(fiche: dict[str, Any], st: dict[str, ParagraphStyle]) -> 
         contenu += [Spacer(1, 3)] + _allergenes(avec_icone, st, fiche.get("libelles_allergenes"), icones)
     cadre = Table([[contenu]], colWidths=[None])
     cadre.setStyle(TableStyle([
-        ("BOX", (0, 0), (-1, -1), 1.6, ROUGE), ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fef2f2")),
+        ("BOX", (0, 0), (-1, -1), 1 if epure else 1.6, ROUGE),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.white if epure else colors.HexColor("#fef2f2")),
         ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
     ]))
     return [cadre, Spacer(1, 9)]
@@ -307,7 +343,8 @@ def _page_fiche(fiche: dict[str, Any], _st: dict[str, ParagraphStyle], cuisine: 
     histoire: list = []
     if cuisine:
         histoire.append(Spacer(1, 5 * cm))  # marge haute de la fiche cuisine (affichage au passe)
-    histoire += [_entete_fiche(fiche, st, role), Spacer(1, 8)]
+    epure = cuisine  # la cuisine préfère une fiche épurée : noir sur blanc, traits fins
+    histoire += [_entete_fiche(fiche, st, role, epure), Spacer(1, 8)]
 
     # Les repères du service, en grand : heure, couverts, espace, tables, formule.
     cases = [("Arrivée", echapper(fiche["heure"]), True), ("Couverts", str(fiche["couverts"]), True),
@@ -316,7 +353,7 @@ def _page_fiche(fiche: dict[str, Any], _st: dict[str, ParagraphStyle], cuisine: 
         cases.append(("Table(s)", echapper(", ".join(fiche["tables_salle"])), False))
     if fiche.get("formule_repas"):
         cases.append(("Formule repas", echapper(fiche["formule_repas"]), False))
-    histoire += [_cases(cases, st), Spacer(1, 6)]
+    histoire += [_cases(cases, st, epure), Spacer(1, 8 if epure else 6)]
 
     if not cuisine:
         autres = []
@@ -334,7 +371,7 @@ def _page_fiche(fiche: dict[str, Any], _st: dict[str, ParagraphStyle], cuisine: 
                                      ("BOX", (0, 0), (0, 0), 1.2, colors.HexColor(bord))]))
         histoire += [tableau, Spacer(1, 9)]
 
-    histoire += _alerte_allergenes(fiche, st)
+    histoire += _alerte_allergenes(fiche, st, epure)
 
     par_type = lignes_par_type(fiche)
     if fiche.get("formule_sans_plats") and not any(par_type[t] for t in ("entree", "plat", "dessert")):
@@ -343,14 +380,15 @@ def _page_fiche(fiche: dict[str, Any], _st: dict[str, ParagraphStyle], cuisine: 
         histoire.append(Spacer(1, 10))
     else:
         for t in ("entree", "plat", "dessert"):
-            histoire += _table_plats(t, LIBELLES_TYPES[t].capitalize() + "s", par_type[t], fiche["couverts"], st)
+            histoire += _table_plats(t, LIBELLES_TYPES[t].capitalize() + "s", par_type[t], fiche["couverts"], st, epure)
     if par_type["supplement"]:
-        histoire += _table_plats("supplement", "Suppléments", par_type["supplement"], None, st)
+        histoire += _table_plats("supplement", "Suppléments", par_type["supplement"], None, st, epure)
 
     notes = fiche.get("notes_cuisine") if cuisine else fiche.get("notes_salle")
     titre_notes = "Notes cuisine" if cuisine else "Notes salle"
     if notes or not cuisine:
-        histoire.append(KeepTogether([Paragraph(titre_notes, st["titre_bloc"]), bloc_notes(notes, st["notes"])]))
+        cadre = bloc_notes(notes, st["notes"], "#9ca3af" if epure else "#c4b5fd")
+        histoire.append(KeepTogether([Paragraph(titre_notes, st["titre_bloc"]), cadre]))
     if not cuisine and fiche.get("notes_cuisine"):
         histoire.append(Paragraph("Notes cuisine", st["titre_bloc"]))
         histoire.append(Paragraph(notes_html(fiche["notes_cuisine"]), st["notes"]))
