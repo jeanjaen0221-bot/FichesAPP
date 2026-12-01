@@ -194,3 +194,32 @@ def test_fiches_annulees_seulement_dans_leur_onglet(session, admin, http_admin):
     assert [f["id"] for f in onglet] == [ids[1]]
     detail = http_admin.get(f"/api/clients/{client['id']}").json()
     assert [f["id"] for f in detail["fiches"]] == [ids[0]] and detail["fiches_annulees"] == 1
+
+
+def test_imprimer_les_fiches_confirmees_du_mois(session, admin, http_admin):
+    from albert.models import Fiche
+
+    client = http_admin.post("/api/clients", json={"nom": "Impression SA", "type": "entreprise",
+                                                    "email": "i@exemple.be"}).json()
+    fiches_creees = {}
+    for jour, statut in (("2030-06-03", "confirmee"), ("2030-06-20", "brouillon"), ("2030-06-25", "annulee"),
+                         ("2030-07-02", "confirmee")):
+        r = http_admin.post("/api/fiches", json={"client_id": client["id"], "date": jour, "heure": "12:00",
+                                                  "couverts": 4, "formule_repas": "3 services"})
+        f = session.get(Fiche, __import__("uuid").UUID(r.json()["id"]))
+        f.statut = statut
+        fiches_creees[jour] = f
+    session.commit()
+
+    r = http_admin.get("/api/fiches/pdf", params={"du": "2030-06-01", "au": "2030-06-30", "statut": "confirmee",
+                                                  "variante": "salle"})
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/pdf"
+    pages = PdfReader(io.BytesIO(r.content)).pages
+    assert len(pages) == 1 and "Impression SA" in pages[0].extract_text()
+
+    # Sans filtre de statut : toutes sauf l'annulée (une page salle par fiche).
+    r = http_admin.get("/api/fiches/pdf", params={"du": "2030-06-01", "au": "2030-06-30", "variante": "salle"})
+    assert len(PdfReader(io.BytesIO(r.content)).pages) == 2
+    assert http_admin.get("/api/fiches/pdf", params={"du": "2030-08-01", "au": "2030-08-31"}).status_code == 422
+    assert http_admin.get("/api/fiches/pdf", params={"du": "2030-06-30", "au": "2030-06-01"}).status_code == 422

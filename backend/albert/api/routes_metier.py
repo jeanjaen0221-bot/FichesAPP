@@ -96,6 +96,36 @@ def creer_fiche(donnees: dict = Body(...), acteur: Acteur = Depends(acteur_conne
     return _fiche_reponse(session, fiche, alertes)
 
 
+IMPRESSION_MAX = 300
+
+
+@router.get("/fiches/pdf")
+def pdf_selection(du: Optional[str] = None, au: Optional[str] = None, statut: Optional[str] = None,
+                  espace: Optional[str] = None, q: Optional[str] = None, variante: str = "complete",
+                  acteur: Acteur = Depends(acteur_connecte), session: Session = Depends(session_db)):
+    """Imprimer les fiches d'une période avec des filtres (ex. les confirmées du mois). Sans les annulées,
+    sauf si on demande statut=annulee."""
+    acteur.exiger("fiches")
+    if variante not in ("salle", "cuisine", "complete"):
+        raise ErreurMetier("valeur_non_permise", "Variante inconnue.", valeurs_permises=["salle", "cuisine", "complete"])
+    if not du or not au:
+        raise ErreurMetier("champ_obligatoire", "Choisir la période à imprimer (du … au …).", champ="du")
+    debut, fin = lire_date(du, "du"), lire_date(au, "au")
+    if fin < debut:
+        raise ErreurMetier("regle_metier", "La fin de la période est avant le début.", champ="au")
+    liste = fiches.lister(session, q, None, None, debut, fin, statut or None, espace or None, "toutes",
+                          IMPRESSION_MAX + 1, 0, sans_annulees=True)
+    if not liste:
+        raise ErreurMetier("regle_metier", "Aucune fiche à imprimer pour ces filtres.")
+    if len(liste) > IMPRESSION_MAX:
+        raise ErreurMetier("regle_metier", f"Plus de {IMPRESSION_MAX} fiches : réduire la période ou filtrer.")
+    contenu = pdf_fiches([_pour_pdf(session, f) for f in liste], variante)
+    for f in liste:
+        fiches.marquer_imprimee(session, f)
+    nom = nom_fichier("fiches", debut) if debut == fin else nom_fichier("fiches", debut, fin)
+    return reponse_pdf(contenu, nom)
+
+
 @router.get("/fiches/{fiche_id}")
 def lire_fiche(fiche_id: str, acteur: Acteur = Depends(acteur_connecte), session: Session = Depends(session_db)):
     acteur.exiger("fiches")
