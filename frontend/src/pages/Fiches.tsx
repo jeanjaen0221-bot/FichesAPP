@@ -4,6 +4,7 @@ import { api, aujourdhui, ouvrirPdf } from '../api'
 import { Chargement, EnTete, Erreur, Pastille, Statut, useCharger } from '../composants/ui'
 import { useSession } from '../contexte'
 import type { Fiche, LigneFiche } from '../types'
+import ImprimerFiches from '../composants/ImprimerFiches'
 
 const PERIODES = [
   { cle: 'a_venir', libelle: 'À venir' },
@@ -141,6 +142,7 @@ export default function Fiches() {
   // Les fiches annulées ne se mélangent plus aux autres : elles ont leur onglet « Annulées ».
   const annulees = params.get('vue') === 'annulees'
   const [q, setQ] = useState(params.get('q') ?? '')
+  const [impression, setImpression] = useState(false)
 
   const { donnees: fiches, erreur, chargement } = useCharger(
     () => api.get<Fiche[]>('/api/fiches', annulees
@@ -175,8 +177,14 @@ export default function Fiches() {
   return (
     <>
       <EnTete titre="Fiches">
+        <button type="button" onClick={() => setImpression(!impression)}>🖨 Imprimer…</button>
         <Link className="bouton principal" to="/fiches/nouvelle">+ Nouvelle fiche</Link>
       </EnTete>
+
+      {impression && (
+        <ImprimerFiches statutInitial={annulees ? 'annulee' : statut} espaceInitial={espace} q={params.get('q') ?? ''}
+          fermer={() => setImpression(false)} />
+      )}
 
       <div className="segments onglets-fiches" role="tablist" aria-label="Fiches">
         <button className={!annulees ? 'choisi' : ''} onClick={() => changer('vue', '')}>Fiches</button>
