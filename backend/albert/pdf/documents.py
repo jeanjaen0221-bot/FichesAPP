@@ -20,6 +20,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
 from reportlab.platypus import (
     Image,
+    KeepInFrame,
     KeepTogether,
     PageBreak,
     Paragraph,
@@ -342,7 +343,7 @@ def _page_fiche(fiche: dict[str, Any], _st: dict[str, ParagraphStyle], cuisine: 
     role = role or ("Cuisine" if cuisine else "Salle")
     histoire: list = []
     if cuisine:
-        histoire.append(Spacer(1, 5 * cm))  # marge haute de la fiche cuisine (affichage au passe)
+        histoire.append(Spacer(1, MARGE_PASSE))  # retirée et remise hors réduction par _histoire_fiche
     epure = cuisine  # la cuisine préfère une fiche épurée : noir sur blanc, traits fins
     histoire += [_entete_fiche(fiche, st, role, epure), Spacer(1, 8)]
 
@@ -406,6 +407,29 @@ class _PiedFiche(Paragraph):
         self.canv._fiche_courante = self.fiche  # type: ignore[attr-defined]
 
 
+# Zone imprimable d'une page de fiche (A4, marges du document, marges internes du cadre ReportLab).
+MARGES_FICHE = {"leftMargin": 1.4 * cm, "rightMargin": 1.4 * cm, "topMargin": 1.3 * cm, "bottomMargin": 1.5 * cm}
+LARGEUR_FICHE = A4[0] - MARGES_FICHE["leftMargin"] - MARGES_FICHE["rightMargin"] - 12
+HAUTEUR_FICHE = A4[1] - MARGES_FICHE["topMargin"] - MARGES_FICHE["bottomMargin"] - 12
+MARGE_PASSE = 5 * cm  # marge haute de la fiche cuisine (affichage au passe)
+
+
+def _une_seule_feuille(contenu: list, hauteur: float) -> KeepInFrame:
+    """Chaque page de fiche tient sur UNE feuille : si le contenu est trop long (beaucoup de
+    lignes, longues notes), il est réduit à l'échelle au lieu de déborder sur une autre feuille."""
+    # La page ne se coupe plus : les « KeepTogether » (faits pour les sauts de page) n'ont plus
+    # d'utilité, et ReportLab ne sait pas les dessiner dans un KeepInFrame.
+    a_plat: list = []
+    for f in contenu:
+        a_plat += f._content if isinstance(f, KeepTogether) else [f]
+    # Un seul bloc de largeur fixe : réduit d'un tenant, sans que les paragraphes s'élargissent.
+    bloc = Table([[a_plat]], colWidths=[LARGEUR_FICHE])
+    bloc.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                              ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                              ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    return KeepInFrame(LARGEUR_FICHE, hauteur - 2, [bloc], mode="shrink", hAlign="CENTER", vAlign="TOP")
+
+
 def _histoire_fiche(fiche: dict[str, Any], variante: str, st: dict[str, ParagraphStyle]) -> list:
     histoire: list = [_PiedFiche(fiche)]
     a_desserts = bool(lignes_par_type(fiche)["dessert"])
@@ -419,7 +443,13 @@ def _histoire_fiche(fiche: dict[str, Any], variante: str, st: dict[str, Paragrap
     for i, (cuisine, role) in enumerate(pages):
         if i:
             histoire.append(PageBreak())
-        histoire += _page_fiche(fiche, st, cuisine=cuisine, role=role)
+        contenu = _page_fiche(fiche, st, cuisine=cuisine, role=role)
+        hauteur = HAUTEUR_FICHE - (2 if i == 0 else 0)  # le marqueur du pied de page prend 1 point
+        if cuisine:  # la marge du passe reste fixe : seul le contenu se réduit
+            contenu = contenu[1:]
+            histoire.append(Spacer(1, MARGE_PASSE))
+            hauteur -= MARGE_PASSE
+        histoire.append(_une_seule_feuille(contenu, hauteur))
     return histoire
 
 
@@ -428,8 +458,7 @@ def pdf_fiches(liste: list[dict[str, Any]], variante: str = "complete") -> bytes
     (salle + cuisine + page dessert s'il y a des desserts)."""
     st = _styles()
     tampon = io.BytesIO()
-    doc = _DocFiches(tampon, pagesize=A4, leftMargin=1.4 * cm, rightMargin=1.4 * cm,
-                     topMargin=1.3 * cm, bottomMargin=1.5 * cm, title="Fiches")
+    doc = _DocFiches(tampon, pagesize=A4, title="Fiches", **MARGES_FICHE)
     histoire: list = []
     for i, fiche in enumerate(liste):
         if i:

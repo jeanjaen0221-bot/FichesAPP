@@ -17,11 +17,24 @@ def _pdf(session, fiche, variante="complete"):
 
 
 def test_notes_plus_longues_qu_une_page(session, acteur_admin):
-    # Une cellule de tableau ne se coupe pas : le PDF échouait (LayoutError) et la fiche
-    # ne se téléchargeait plus.
+    # Le PDF échouait (LayoutError) avec des notes plus hautes qu'une page. Désormais chaque
+    # page de fiche tient sur UNE feuille : le contenu est réduit à l'échelle.
     notes = "\n".join(f"- demande spéciale numéro {i}, à respecter pendant le service" for i in range(60))
     fiche, _ = creer_fiche(session, acteur_admin, notes_salle=notes)
-    assert len(_pdf(session, fiche, "salle")) > 1
+    pages = _pdf(session, fiche, "salle")
+    assert len(pages) == 1 and "demande spéciale numéro 59" in pages[0].extract_text()
+
+
+def test_chaque_page_de_fiche_tient_sur_une_feuille(session, acteur_admin):
+    lignes = [{"type": t, "libelle": f"Plat numéro {i} avec un nom assez long, sauce maison", "quantite": 1}
+              for i in range(12) for t in ("entree", "plat", "dessert")]
+    notes = "\n".join(f"- consigne numéro {i} pour le service" for i in range(40))
+    fiche, _ = creer_fiche(session, acteur_admin, couverts=12, lignes=lignes, notes_salle=notes, notes_cuisine=notes,
+                           allergenes=["gluten", "lait", "oeufs", "poisson", "soja", "celeri"])
+    # salle : 1 feuille ; cuisine : cuisine + pâtisserie ; complète : les trois.
+    assert [len(_pdf(session, fiche, v)) for v in ("salle", "cuisine", "complete")] == [1, 2, 3]
+    texte = "".join(p.extract_text() for p in _pdf(session, fiche, "cuisine"))
+    assert "Plat numéro 11" in texte and "consigne numéro 39" in texte
 
 
 def test_notes_en_bas_de_page_sans_feuille_vide(session, acteur_admin):
