@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, formatInstant, ouvrirPdf } from '../api'
 import ChoixClient from '../composants/ChoixClient'
+import CommandeZenchef from "../composants/CommandeZenchef"
 import { Alertes, Champ, EnTete, Erreur, Statut, useAction } from '../composants/ui'
 import { useSession } from '../contexte'
 import type { Devis, Fiche, LigneFiche, Produit } from '../types'
@@ -146,6 +147,7 @@ export default function FicheEdition() {
     maj({ lignes: f.lignes.map((l, j) => (j === i ? { ...l, ...changement } : l)) })
 
   return (
+    <>
     <form onSubmit={enregistrer}>
       <EnTete
         titre={fiche ? `Fiche — ${fiche.client.nom}` : 'Nouvelle fiche'}
@@ -344,5 +346,7 @@ export default function FicheEdition() {
         )}
       </div>
     </form>
+      {fiche && <CommandeZenchef key={fiche.id + fiche.version} fiche={fiche} modifie={modifie} />}
+    </>
   )
 }

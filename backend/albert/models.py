@@ -562,3 +562,21 @@ class ConnexionGmail(Base):
     jeton_chiffre: Mapped[str] = mapped_column(Text)
     relie_par: Mapped[str] = mapped_column(String(320), default="")
     relie_le: Mapped[datetime] = _cree()
+
+
+class CommandeZenchef(Base):
+    __tablename__ = "commande_zenchef"
+
+    id: Mapped[uuid.UUID] = _id()
+    fiche_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("fiche.id"), index=True)
+    auteur_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("utilisateur.id"))
+    canal: Mapped[str] = mapped_column(String(20))
+    version: Mapped[int] = mapped_column(Integer)
+    avant: Mapped[dict] = mapped_column(JSON)
+    changements: Mapped[dict] = mapped_column(JSON)
+    etat: Mapped[str] = mapped_column(String(32))
+    detail: Mapped[str] = mapped_column(String(240), default="")
+    choix: Mapped[list] = mapped_column(JSON, default=list)
+    reservation: Mapped[Optional[str]] = mapped_column(String(120))
+    expire: Mapped[int] = mapped_column(Integer)
+    cree_le: Mapped[datetime] = _cree()

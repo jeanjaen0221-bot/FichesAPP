@@ -27,6 +27,7 @@ from ..db import session_contexte
 from ..domain.erreurs import ErreurMetier
 from ..models import Utilisateur
 from ..services import achats, bons, catalogue, clients, comptes, devis, fiches, gmail, plaintes, salle
+from ..services import poste_zenchef
 from . import liens
 from .oauth import SCOPES, SCOPES_PERMIS, FournisseurOAuth, url_ressource, utilisateur_autorise
 
@@ -188,6 +189,21 @@ def salle_lire(date: str, service: str) -> dict:
 
 
 # --------------------------------------------------------------- clients et fiches
+
+@serveur.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
+def zenchef_demander(fiche_id: str, version: int, heure: Optional[str] = None,
+                     couverts: Optional[int] = None, verifier: bool = False) -> dict:
+    """Sur demande explicite, vérifier ou modifier Zenchef puis Albert via le poste.
+    Utiliser la version lue. Une demande en attente ne confirme aucune écriture."""
+    return executer("fiches:ecrire", lambda s, a: poste_zenchef.demander(
+        s, a, fiche_id, version, heure, couverts, verifier))
+
+
+@serveur.tool(annotations=LECTURE)
+def zenchef_etat(fiche_id: str) -> dict:
+    """État de la dernière demande du poste pour cette fiche. terminee = double écriture vérifiée."""
+    return executer("lecture", lambda s, a: poste_zenchef.derniere(s, a, fiche_id))
+
 
 @serveur.tool(annotations=ECRITURE)
 def client_creer(nom: str, type: str = "particulier", email: Optional[str] = None, telephone: Optional[str] = None,
