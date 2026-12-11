@@ -1,3 +1,2 @@
-// Renseigner seulement après inspection du service et de l'éditeur réellement utilisés.
-// Contrat du profil et procédure de validation dans docs/POSTE_ZENCHEF.md.
-export const profil = null
+// Cahier quotidien français observé le 11 décembre 2026.
+export const profil = { nomRestaurant: 'albert brussels', ecritureValidee: false }

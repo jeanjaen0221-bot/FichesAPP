@@ -1,4 +1,5 @@
 import { interfaceVisible } from './interface.js'
+import { lireCahier } from './cahier.js'
 import { profil } from './profil.js'
 
 const serveur = 'https://fichesapp-production.up.railway.app/api/zenchef/poste/'
@@ -33,7 +34,7 @@ async function cycle() {
   const c = travail.commande
   const rapport = body => appel(secret, c.id, body)
   async function lire(action) {
-    const [frame] = await chrome.scripting.executeScript({ target: { tabId }, func: interfaceVisible,
+    const [frame] = await chrome.scripting.executeScript({ target: { tabId }, func: action === 'enregistrer' ? interfaceVisible : lireCahier,
       args: [profil, c, action] })
     if (!frame?.result) throw Error('Lecture impossible. Vérifier la connexion et le service Zenchef.')
     return frame.result
