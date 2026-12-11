@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Albert — poste Zenchef",
+  "description": "Exécute sur ce poste les demandes de réservation du restaurant.",
+  "version": "0.1.0",
+  "permissions": ["storage", "scripting", "alarms"],
+  "host_permissions": ["https://fichesapp-production.up.railway.app/*"],
+  "optional_host_permissions": ["https://*.zenchef.com/*"],
+  "background": {"service_worker": "poste.js", "type": "module"},
+  "action": {"default_popup": "options.html"}
+}
