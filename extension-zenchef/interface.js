@@ -1,89 +1,96 @@
-// Fonction injectée dans le monde isolé de l'onglet. Aucun accès réseau.
+// Exécutée dans le monde isolé du cahier français, après autorisation de la commande.
 export async function interfaceVisible(profil, commande, action) {
-  const visible = el => el.checkVisibility() && el.getClientRects().length > 0
-  const tous = (racine, selecteur) => [...racine.querySelectorAll(selecteur)].filter(visible)
-  function seul(racine, selecteur) {
-    const elements = tous(racine, selecteur)
-    if (elements.length !== 1) throw Error('Champ absent ou ambigu dans Zenchef.')
-    return elements[0]
+  const { avant, changements, reservation } = commande
+  function verifierContexte() {
+    if (action !== 'enregistrer' || !profil.ecritureValidee || Date.now() >= commande.expire * 1000 ||
+        location.origin !== 'https://app.zenchef.com' || location.hash !== '#/tables/bookings/daily/' + avant.date ||
+        parId('restaurant-selector-toggle-btn')?.innerText.trim() !== profil.nomRestaurant)
+      throw Error('Service différent, commande expirée ou écriture désactivée.')
   }
-  const lire = (el, sel) => {
-    const champ = seul(el, sel)
-    return (champ.value ?? champ.innerText).trim()
+  function visibles(racine, selecteur) {
+    return [...racine.querySelectorAll(selecteur)].filter(e => e.checkVisibility() && e.getClientRects().length)
   }
-  function jour(texte) {
-    const fr = /^(\d\d)\/(\d\d)\/(\d{4})$/.exec(texte)
-    return fr ? [fr[3], fr[2], fr[1]].join('-') : texte
+  function parId(id, racine = document) {
+    const liste = visibles(racine, '[data-testid="' + CSS.escape(id) + '"]')
+    if (liste.length > 1) throw Error('Commande ambiguë dans Zenchef.')
+    return liste[0]
   }
-  function contexte() {
-    if (lire(document, profil.restaurant) !== profil.nomRestaurant ||
-        jour(lire(document, profil.jour)) !== commande.avant.date) {
-      throw Error('Ouvrir le bon restaurant et la date du service demandé.')
-    }
-    if (tous(document, profil.decision).length) throw Error('Décision requise dans Zenchef.')
-  }
-  function donnees(el, champs) {
-    const nombre = lire(el, champs.couverts)
-    if (!/^\d+$/.test(nombre)) throw Error('Nombre de couverts illisible.')
-    return { nom: lire(el, champs.nom), date: jour(lire(el, champs.date)),
-      heure: lire(el, champs.heure), couverts: Number(nombre) }
-  }
-  function egales(a, b) { return Object.keys(b).every(k => a[k] === b[k]) }
-  function choisir() {
-    contexte()
-    const lignes = tous(document, profil.ligne).map(el => ({
-      el, id: lire(el, profil.liste.id), valeurs: donnees(el, profil.liste),
-    }))
-    const candidats = lignes.filter(r => commande.reservation ? r.id === commande.reservation :
-      r.valeurs.nom === commande.avant.nom && r.valeurs.date === commande.avant.date &&
-      r.valeurs.heure === commande.avant.heure)
-    if (!candidats.length) throw Error('Réservation absente du service affiché.')
-    if (candidats.some(r => !r.id) || new Set(candidats.map(r => r.id)).size !== candidats.length)
-      throw Error('Identifiant visible absent ou non unique.')
-    return candidats
-  }
-  if (action !== 'enregistrer') {
-    const candidats = choisir()
-    if (candidats.length > 1) return { action: 'choix', choix: candidats.map(r => r.id) }
-    const { id, valeurs } = candidats[0]
-    return { action, reservation: id, valeurs }
-  }
-  if (!profil.ecritureValidee || Date.now() >= commande.expire * 1000) throw Error('Écriture désactivée ou expirée.')
-  const [r] = choisir()
-  if (!commande.reservation || !egales(r.valeurs, commande.avant)) throw Error('La réservation a changé.')
-  const attendre = async (fn) => {
-    for (let i = 0; i < 40; i++) {
-      const v = fn()
-      if (v) return v
+  async function attendre(lire) {
+    for (let i = 0; i < 60; i++) {
+      const valeur = lire()
+      if (valeur) return valeur
       await new Promise(resolve => setTimeout(resolve, 100))
     }
-    throw Error('Éditeur Zenchef indisponible.')
+    throw Error('Vérifier le formulaire et les décisions en attente dans Zenchef.')
   }
-  seul(r.el, profil.ouvrir).click()
-  const modal = await attendre(() => tous(document, profil.editeur)[0])
-  function verifierEditeur() {
-    contexte()
-    if (seul(document, profil.editeur) !== modal || lire(modal, profil.formulaire.id) !== r.id)
-      throw Error('L’éditeur ne correspond plus à la réservation.')
+  function cliquer(el) {
+    verifierContexte()
+    if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') throw Error('Option indisponible.')
+    el.click()
   }
-  verifierEditeur()
-  if (!egales(donnees(modal, profil.formulaire), commande.avant)) throw Error('Valeurs initiales différentes.')
-  for (const [cle, valeur] of Object.entries(commande.changements)) {
-    if (!['heure', 'couverts'].includes(cle)) throw Error('Champ inconnu.')
-    const champ = seul(modal, profil.formulaire[cle])
-    if (!(champ instanceof HTMLInputElement) || champ.disabled || champ.readOnly) throw Error('Champ indisponible.')
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(champ, String(valeur))
-    champ.dispatchEvent(new Event('input', { bubbles: true }))
-    champ.dispatchEvent(new Event('change', { bubbles: true }))
-    await new Promise(resolve => setTimeout(resolve, 0))
-    verifierEditeur()
+  const nettoyer = texte => String(texte).trim().replace(/\s+/gu, ' ').toLocaleLowerCase('fr')
+  verifierContexte()
+  if (!/^\d+$/.test(reservation) || parId('modify-booking-new-btn') || parId('reservation-form-save-btn'))
+    throw Error('Fermer la fiche ouverte pour repartir du cahier.')
+  const [ligne, ...autres] = visibles(document, 'tbody tr[id="' + CSS.escape(reservation) + '"]')
+  const client = ligne && parId('booking-list-cell-customer', ligne)
+  if (!client || autres.length || nettoyer(client.innerText) !== nettoyer(avant.nom))
+    throw Error('La ligne de réservation a changé.')
+  const titres = [...ligne.closest('table').querySelectorAll('thead th')].map(e => e.innerText.trim())
+  if (ligne.cells[titres.indexOf('Heure')]?.innerText.trim() !== avant.heure ||
+      Number(ligne.cells[titres.indexOf('Personnes')]?.innerText.trim()) !== avant.couverts)
+    throw Error('Les valeurs du cahier ont changé.')
+  cliquer(client)
+  cliquer(await attendre(() => parId('modify-booking-new-btn')))
+  const save = await attendre(() => parId('reservation-form-save-btn'))
+  const form = save.closest('form')
+  if (!form) throw Error('Formulaire Zenchef absent.')
+  const champ = id => parId(id, form)
+  const cible = { ...avant, ...changements }
+  function personnes() {
+    const bouton = champ('reservation-form-pax')?.querySelector('[role="radio"][aria-checked="true"]')
+    return Number(champ('reservation-form-pax-custom-input-input')?.value ?? bouton?.innerText.trim())
   }
-  if (!egales(donnees(modal, profil.formulaire), { ...commande.avant, ...commande.changements }))
-    throw Error('Valeurs saisies non confirmées.')
-  if (Date.now() >= commande.expire * 1000) throw Error('Demande expirée.')
-  const bouton = seul(modal, profil.enregistrer)
-  if (bouton.disabled) throw Error('Sauvegarde indisponible.')
-  bouton.click()
-  await attendre(() => { contexte(); return !modal.isConnected || !visible(modal) })
+  function heure() {
+    return champ('reservation-form-timeslot-active-btn')?.innerText.trim().match(/^\d{2}:\d{2}/)?.[0]
+  }
+  function verifierIdentite() {
+    verifierContexte()
+    const nom = champ('booking-identity-lastname-input')?.value
+    const prenom = champ('booking-identity-firstname-input')?.value
+    if (!form.isConnected || !nom || prenom === undefined || nettoyer(nom + ' ' + prenom) !== nettoyer(avant.nom))
+      throw Error('Le nom affiché dans le formulaire diffère de la réservation.')
+  }
+  verifierIdentite()
+  if (heure() !== avant.heure || personnes() !== avant.couverts) throw Error('Valeurs initiales différentes.')
+  if (changements.couverts !== undefined) {
+    const n = changements.couverts
+    if (!Number.isInteger(n) || n < 1 || n > 500) throw Error('Nombre de couverts invalide.')
+    if (n <= 8) cliquer(champ('reservation-form-pax-' + n))
+    else {
+      if (!champ('reservation-form-pax-custom-input-input')) cliquer(champ('reservation-form-pax-more'))
+      const input = await attendre(() => champ('reservation-form-pax-custom-input-input'))
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, String(n))
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      input.blur()
+    }
+    await attendre(() => personnes() === n)
+  }
+  if (changements.heure !== undefined) {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(changements.heure)) throw Error('Heure invalide.')
+    if (heure() !== changements.heure) {
+      cliquer(champ('reservation-form-timeslot-active-btn'))
+      cliquer(await attendre(() => champ('reservation-form-timeslot-' + changements.heure + '-btn')))
+    }
+  }
+  await attendre(() => heure() === cible.heure && personnes() === cible.couverts)
+  verifierIdentite()
+  const labels = visibles(form, 'span').filter(e => e.textContent.trim() === 'Envoyer une notification de modification')
+  const cases = labels.length === 1 ? labels[0].parentElement.querySelectorAll('input[type="checkbox"]') : []
+  if (cases.length !== 1 || cases[0].checked || cases[0].indeterminate)
+    throw Error('Décision requise pour la notification de modification.')
+  cliquer(champ('reservation-form-save-btn'))
+  await attendre(() => !parId('reservation-form-save-btn'))
   return { action: 'relire' }
 }
