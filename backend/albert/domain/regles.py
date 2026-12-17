@@ -175,6 +175,25 @@ def _ligne_produit(calc: DevisCalcule, categorie: str, produit: Any, libelle_def
         calc.manques.append(f"Prix manquant : {libelle} (à compléter dans le menu Prix).")
 
 
+def repartition_services(couverts: int, lignes: Iterable[LigneLike]) -> list[tuple[int, int]]:
+    """Menus par nombre de services quand la fiche liste des plats : [(services, convives), …].
+
+    Une fiche peut mélanger les formules (ex. 24 couverts : 24 entrées, 24 plats, 22 desserts
+    = 22 menus à 3 services + 2 menus à 2 services). Avec les totaux par type triés
+    (t1 ≥ t2 ≥ t3) : t3 convives ont 3 services, t2 − t3 en ont 2, t1 − t2 en ont 1.
+    Les couverts sans plat (t1 < couverts) sont comptés au menu le plus complet, comme avant.
+    """
+    totaux = sorted((sum(l.quantite for l in lignes if l.type == t and l.quantite > 0) for t in TYPES_PLATS),
+                    reverse=True)
+    totaux = [t for t in totaux if t > 0]
+    if not totaux:
+        return []
+    n_max = len(totaux)
+    groupes = {n: totaux[n - 1] - (totaux[n] if n < n_max else 0) for n in range(1, n_max + 1)}
+    groupes[n_max] += max(0, couverts - totaux[0])
+    return [(n, groupes[n]) for n in sorted(groupes, reverse=True) if groupes[n] > 0]
+
+
 def calculer_devis(fiche: Any, formules_par_services: dict[int, Any]) -> DevisCalcule:
     """Lignes du devis à partir de la fiche, aux prix actuels du catalogue (TVA comprise).
 
@@ -197,14 +216,18 @@ def calculer_devis(fiche: Any, formules_par_services: dict[int, Any]) -> DevisCa
     elif formule is not None:
         _ligne_produit(calc, "formule_repas", formule.produit, formule.nom, couverts, "par_personne")
     elif plats:
-        n = len(plats)
-        trouvee = formules_par_services.get(n)
-        libelle = f"{n} service" + ("s" if n > 1 else "")
-        if trouvee is None:
-            calc.lignes.append(LigneCalculee("formule_repas", libelle, couverts, "par_personne", None))
-            calc.manques.append(f"Aucune formule active « {libelle} » dans le menu Formules.")
-        else:
-            _ligne_produit(calc, "formule_repas", trouvee.produit, trouvee.nom, couverts, "par_personne")
+        for n, nombre in repartition_services(couverts, lignes):
+            trouvee = formules_par_services.get(n)
+            libelle = f"{n} service" + ("s" if n > 1 else "")
+            if trouvee is None:
+                calc.lignes.append(LigneCalculee("formule_repas", libelle, nombre, "par_personne", None))
+                calc.manques.append(f"Aucune formule active « {libelle} » dans le menu Formules.")
+            else:
+                _ligne_produit(calc, "formule_repas", trouvee.produit, trouvee.nom, nombre, "par_personne")
+        servis = max(sum(l.quantite for l in lignes if l.type == t) for t in plats)
+        if servis < couverts:
+            calc.alertes.append(f"{couverts - servis} couvert(s) sans plat sur la fiche : comptés au menu le plus "
+                                "complet. Compléter les plats si ce n'est pas le cas.")
     else:
         calc.alertes.append("Ni formule repas ni plats sur la fiche : pas de ligne repas.")
 

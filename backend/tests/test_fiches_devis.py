@@ -44,6 +44,37 @@ def test_formule_deduite_des_plats(session, acteur_admin):
     assert (repas.libelle, repas.quantite, repas.total_centimes) == ("3 services", 10, 40000)
 
 
+def test_formules_mixtes_sur_une_meme_fiche(session, acteur_admin):
+    """Fiche ULB : 24 couverts, 24 entrées, 24 plats, 22 desserts = 22 menus à 3 services + 2 à 2 services
+    (et non 24 menus à 3 services)."""
+    fiche, _ = creer_fiche(session, acteur_admin, couverts=24, lignes=[
+        {"type": "entrée", "libelle": "Velouté", "quantite": 24},
+        {"type": "plat", "libelle": "Poule faisane", "quantite": 20},
+        {"type": "plat", "libelle": "Poule faisane — sans gluten", "quantite": 4},
+        {"type": "dessert", "libelle": "Apfelstrudel", "quantite": 22}])
+    d = total(session, acteur_admin, fiche)
+    repas = [(l.libelle, l.quantite, l.prix_unitaire_centimes) for l in d.lignes if l.categorie == "formule_repas"]
+    assert repas == [("3 services", 22, 4000), ("2 services", 2, 3200)]
+    assert sum(l.total_centimes for l in d.lignes if l.categorie == "formule_repas") == 22 * 4000 + 2 * 3200
+
+
+def test_repartition_des_services():
+    from types import SimpleNamespace as L
+
+    from albert.domain.regles import repartition_services
+
+    def lignes(e, p, d):
+        return [L(type=t, quantite=q) for t, q in (("entree", e), ("plat", p), ("dessert", d)) if q]
+
+    assert repartition_services(24, lignes(24, 24, 22)) == [(3, 22), (2, 2)]
+    assert repartition_services(10, lignes(10, 10, 10)) == [(3, 10)]
+    assert repartition_services(30, lignes(10, 30, 20)) == [(3, 10), (2, 10), (1, 10)]
+    assert repartition_services(12, lignes(0, 12, 5)) == [(2, 5), (1, 7)]
+    # Couverts sans plat : comptés au menu le plus complet (comme avant).
+    assert repartition_services(24, lignes(20, 20, 0)) == [(2, 24)]
+    assert repartition_services(5, []) == []
+
+
 def test_un_service(session, acteur_admin):
     fiche, _ = creer_fiche(session, acteur_admin, couverts=15, formule_repas="1 service", formule_boissons="sans Formule")
     assert total(session, acteur_admin, fiche).total_centimes == 42000
