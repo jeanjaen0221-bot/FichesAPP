@@ -286,3 +286,11 @@ button.chiffre { cursor: pointer; }
   .puces-filtres .espace-gauche { margin-left: 0; }
 }
 .onglets-fiches { margin-bottom: 12px; align-self: flex-start; width: fit-content; }
+
+/* Inventaire (stock de boissons) */
+.petit { font-size: 0.8rem; }
+.defilement { overflow-x: auto; }
+.tableau-stock td { vertical-align: middle; }
+.tableau-stock input.quantite { width: 72px; text-align: right; padding: 4px 6px; }
+.tableau-stock input.quantite::placeholder { color: #d1d5db; }
+.filtres .case input { min-width: 0; }

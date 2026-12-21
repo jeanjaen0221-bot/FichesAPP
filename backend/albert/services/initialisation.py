@@ -9,7 +9,16 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import FormuleBoissons, FormuleRepas, Produit
+from ..models import Emplacement, FormuleBoissons, FormuleRepas, Produit
+
+# Lieux de stockage des boissons (mêmes codes que la migration 0009).
+EMPLACEMENTS = [
+    ("grand_bar", "Grand bar", 1),
+    ("reserve_cota", "Réserve Cota", 2),
+    ("reserve_moins_4", "Réserve niveau -4", 3),
+    ("reserve_boissons", "Réserve boissons", 4),
+    ("frigo_salle", "Frigo salle", 5),
+]
 
 # (catégorie, nom, unité, prix TVAC en centimes ou None = à compléter, ordre)
 PRODUITS = [
@@ -80,4 +89,10 @@ def initialiser_catalogue(session: Session) -> None:
             session.add(FormuleBoissons(nom=nom, mode=mode, base_produit_id=b.id if b else None,
                                         coupe_produit_id=c.id if c else None, couleur=couleur,
                                         par_defaut=defaut, ordre=ordre))
+
+    codes = set(session.scalars(select(Emplacement.code)))
+    noms = set(session.scalars(select(Emplacement.nom)))
+    for code, nom, ordre in EMPLACEMENTS:
+        if code not in codes and nom not in noms:
+            session.add(Emplacement(code=code, nom=nom, ordre=ordre, actif=True))
     session.commit()
