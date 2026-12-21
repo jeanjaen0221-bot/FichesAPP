@@ -241,3 +241,60 @@ def test_adresse_sans_barre_finale(app_mcp, admin):
     r = app_mcp.post("/mcp", headers=entetes, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
                      follow_redirects=False)
     assert r.status_code == 200 and "fiche_creer" in r.text
+
+
+def test_chatgpt_met_a_jour_le_stock(app_mcp, admin, session):
+    from albert.models import Audit, BonCommande
+
+    jeton, _ = connecter(app_mcp, admin.email, ["lecture", "stock:ecrire"])
+    mcp = Mcp(app_mcp, jeton)
+    outils = set(mcp.outils())
+    assert {"stock_lister", "stock_lire", "stock_modifier", "stock_importer_apercu", "stock_importer_confirmer",
+            "stock_historique", "boissons_rechercher", "boisson_creer", "boisson_modifier"} <= outils
+    assert "jamais mises à zéro" in mcp.consignes or "ne les mets jamais à zéro" in mcp.consignes
+
+    orval = mcp.appeler("boisson_creer", nom="Orval", categorie="bière", stock_min=12, stock_max=48,
+                        alias=["Orval trappiste"])["boisson"]
+    fut = mcp.appeler("boisson_creer", nom="Jupiler fût 20L", unite_stock="fut", stock_min=2, stock_max=6)["boisson"]
+    assert fut["unite_stock"] == "fut" and "fournisseurs" not in fut
+    assert mcp.appeler("boissons_rechercher", recherche="orvall")["boissons"][0]["id"] == orval["id"]
+
+    apercu = mcp.appeler("stock_importer_apercu", lignes=[
+        {"nom": "ORVAL", "emplacement": "Grand bar", "quantite": 9},
+        {"nom": "Orval trappiste", "emplacement": "Réserve Cota", "quantite": 24},
+        {"nom": "Jupiler fut", "emplacement": "réserve -4", "quantite": 3},
+        {"nom": "Rochefort 10", "emplacement": "Grand bar", "quantite": 6},
+    ])
+    assert apercu["ok"] and apercu["rien_n_est_enregistre"]
+    assert [l["ligne"] for l in apercu["lignes_pretes"]] == [1, 2]
+    assert [l["statut"] for l in apercu["lignes_a_trancher"]] == ["probable", "inconnu"]
+    assert apercu["propositions_a_valider"][0]["boisson_id"] == fut["id"]
+    lignes = [{k: l[k] for k in ("boisson_id", "emplacement", "quantite", "version")} for l in apercu["lignes_pretes"]] + [{"boisson_id": fut["id"], "emplacement": "reserve_moins_4", "quantite": 3}]
+    fait = mcp.appeler("stock_importer_confirmer", lignes=lignes, cle_idempotence="inv-chatgpt-1",
+                       date_comptage="2026-12-20", source="Inventaire PDF")
+    assert fait["ok"] and fait["rapport"]["lignes"] == 3 and fait["rapport"]["boissons"] == 2
+    assert mcp.appeler("stock_importer_confirmer", lignes=lignes, cle_idempotence="inv-chatgpt-1")["deja_importe"]
+
+    lu = mcp.appeler("stock_lire", boisson_id=orval["id"])["stock"]
+    assert lu["total"] == 33 and lu["quantites"]["grand_bar"] == 9 and lu["stock_min"] == 12
+    r = mcp.appeler("stock_modifier", boisson_id=orval["id"], emplacement="grand_bar", quantite=5, version=lu["version"])
+    assert r["stock"]["total"] == 29
+    perime = mcp.appeler("stock_modifier", boisson_id=orval["id"], emplacement="grand_bar", quantite=4, version=lu["version"])
+    assert perime["erreur"]["code"] == "conflit_version"
+    refus = mcp.appeler("boisson_modifier", boisson_id=orval["id"], version=r["stock"]["version"],
+                        changements={"fournisseurs": []})
+    assert refus["ok"] is False and "stock_max" in refus["erreur"]["valeurs_permises"]
+    assert mcp.appeler("boisson_modifier", boisson_id=orval["id"], version=r["stock"]["version"],
+                       changements={"stock_max": 60})["boisson"]["stock_max"] == 60
+    hist = mcp.appeler("stock_historique", boisson_id=orval["id"])
+    assert [m["apres"] for m in hist["mouvements"]][:1] == [5]
+    assert mcp.appeler("stock_lister", sous_le_minimum=True)["nombre"] == 0
+    assert session.query(BonCommande).count() == 0
+    assert {a.canal for a in session.query(Audit).filter(Audit.action.like("stock.%"))} == {"chatgpt"}
+
+    # Lecture seule : sans le droit « stock », aucune écriture.
+    jeton_l, _ = connecter(app_mcp, admin.email, ["lecture"])
+    lecteur = Mcp(app_mcp, jeton_l)
+    assert lecteur.appeler("stock_lister")["ok"]
+    refus = lecteur.appeler("stock_modifier", boisson_id=orval["id"], emplacement="grand_bar", quantite=1, version=99)
+    assert refus["erreur"]["code"] == "interdit"

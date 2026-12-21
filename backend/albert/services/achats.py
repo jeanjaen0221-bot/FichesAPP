@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+import re
 import uuid
 from datetime import datetime
 from typing import Any, Optional
@@ -108,6 +109,8 @@ def boisson_dict(b: Boisson, offres: Optional[list[BoissonFournisseur]] = None) 
     return {
         "id": str(b.id), "nom": b.nom, "categorie": b.categorie, "unite": b.unite, "stock_min": b.stock_min,
         "stock_max": b.stock_max, "colisage": b.colisage, "reassort": b.reassort, "actif": b.actif,
+        "marque": b.marque, "format": b.format, "unite_stock": b.unite_stock or "bouteille",
+        "conditionnement": b.conditionnement, "alias": list(b.alias or []), "version": b.version,
         "fournisseurs": [{"fournisseur_id": str(o.fournisseur_id), "fournisseur": o.fournisseur.nom,
                           "reference": o.reference, "prix_achat_centimes": o.prix_achat_centimes,
                           "prix_achat": format_euros(o.prix_achat_centimes) if o.prix_achat_centimes is not None else None,
@@ -138,18 +141,54 @@ def obtenir_boisson(session: Session, bid: Any) -> Boisson:
     return b
 
 
+CHAMPS_BOISSON = ("nom", "categorie", "unite", "stock_min", "stock_max", "colisage", "reassort", "actif", "marque",
+                  "format", "unite_stock", "conditionnement", "alias", "fournisseurs", "version")
+
+
+def _etat_boisson(b: Boisson) -> dict[str, Any]:
+    return {c: getattr(b, c) for c in CHAMPS_BOISSON if c not in ("fournisseurs", "version")}
+
+
 def enregistrer_boisson(session: Session, acteur: Acteur, donnees: dict[str, Any], bid: Any = None) -> Boisson:
+    from .stock import lire_unite
+
     acteur.exiger("fiches")
-    b = obtenir_boisson(session, bid) if bid else Boisson()
+    inconnus = sorted(set(donnees) - set(CHAMPS_BOISSON))
+    if inconnus:
+        raise ErreurMetier("valeur_non_permise", f"Champ(s) inconnu(s) : {', '.join(inconnus)}.", champ=inconnus[0],
+                           valeurs_permises=[c for c in CHAMPS_BOISSON if c != "version"])
+    b = obtenir_boisson(session, bid) if bid else Boisson(version=1, alias=[], unite_stock="bouteille")
+    if bid:
+        verifier_version(b, donnees.get("version"), f"La boisson « {b.nom} »")
+    avant = _etat_boisson(b) if bid else None
     if "nom" in donnees or not bid:
         nom = texte_court(donnees.get("nom"), "nom", 200, obligatoire=True)
         existante = session.scalars(select(Boisson).where(Boisson.nom == nom)).first()
         if existante is not None and existante.id != b.id:
             raise ErreurMetier("doublon_probable", f"La boisson « {nom} » existe déjà.", champ="nom")
         b.nom = nom
-    for champ, maximum in (("categorie", 100), ("unite", 50)):
+    for champ, maximum in (("categorie", 100), ("unite", 50), ("marque", 100), ("format", 50), ("conditionnement", 100)):
         if champ in donnees:
             setattr(b, champ, texte_court(donnees[champ], champ, maximum))
+    if "unite_stock" in donnees:
+        b.unite_stock = lire_unite(donnees["unite_stock"]) or "bouteille"
+    elif not bid and donnees.get("unite"):
+        try:
+            b.unite_stock = lire_unite(donnees["unite"]) or "bouteille"
+        except ErreurMetier:
+            pass
+    if "alias" in donnees:
+        alias = donnees["alias"] or []
+        if isinstance(alias, str):
+            alias = [a for a in re.split(r"[;\n]", alias)]
+        if not isinstance(alias, list):
+            raise ErreurMetier("valeur_non_permise", "alias : liste de noms attendue.", champ="alias")
+        propres = []
+        for a in alias:
+            a = texte_court(a, "alias", 200)
+            if a and cle(a) not in {cle(x) for x in propres} and cle(a) != cle(b.nom):
+                propres.append(a)
+        b.alias = propres[:30]
     for champ in ("stock_min", "stock_max"):
         if champ in donnees:
             setattr(b, champ, _entier(donnees[champ] or 0, champ))
@@ -161,9 +200,20 @@ def enregistrer_boisson(session: Session, acteur: Acteur, donnees: dict[str, Any
     if (b.stock_max or 0) and (b.stock_min or 0) > (b.stock_max or 0):
         raise ErreurMetier("regle_metier", "Le stock minimum dépasse le stock maximum.", champ="stock_min")
     session.add(b)
+    if bid:
+        b.version = (b.version or 1) + 1
     session.flush()
     if "fournisseurs" in donnees:
         _remplacer_offres(session, b, donnees["fournisseurs"] or [])
+    apres = _etat_boisson(b)
+    if avant is None:
+        journaliser(session, acteur, "boisson.creer", "boisson", b.id, f"Boisson créée : {b.nom}", apres=apres)
+    else:
+        changes = {k: v for k, v in apres.items() if avant.get(k) != v}
+        if changes or "fournisseurs" in donnees:
+            journaliser(session, acteur, "boisson.modifier", "boisson", b.id,
+                        f"Boisson modifiée : {b.nom} ({', '.join(list(changes) + (['fournisseurs'] if 'fournisseurs' in donnees else []))})",
+                        avant={k: avant.get(k) for k in changes}, apres=changes)
     session.commit()
     return b
 
@@ -212,20 +262,36 @@ def importer_boissons(session: Session, acteur: Acteur, nom_fichier: str, conten
 
 # --------------------------------------------------------------- réassort
 
-def reassort(session: Session, restant: dict[str, Any], cible: str = "max", arrondi_colis: bool = True) -> list[dict[str, Any]]:
-    """Quantité à commander = cible (max ou min) - reste en stock, arrondie au colis supérieur."""
+def reassort(session: Session, restant: Optional[dict[str, Any]] = None, cible: str = "max",
+             arrondi_colis: bool = True) -> list[dict[str, Any]]:
+    """Quantité à commander = cible (max ou min) - stock, arrondie au colis supérieur.
+
+    Le stock vient des quantités enregistrées (Inventaire). « restant » reste accepté pour
+    remplacer ponctuellement une valeur (sans rien enregistrer). Rien n'est commandé ici.
+    """
+    from .stock import nombre, totaux
+
+    restant = restant or {}
+    stocks = totaux(session)
     offres = _offres(session)
     sortie = []
     for b in session.scalars(select(Boisson).where(Boisson.actif.is_(True)).order_by(Boisson.categorie, Boisson.nom)):
-        reste = max(0, int(restant.get(str(b.id), 0) or 0))
+        if str(b.id) in restant and restant[str(b.id)] not in (None, ""):
+            reste, source = max(0.0, float(restant[str(b.id)] or 0)), "saisi"
+        elif b.id in stocks:
+            reste, source = max(0.0, stocks[b.id]), "stock"
+        else:
+            reste, source = 0.0, "inconnu"
         objectif = b.stock_max if cible == "max" else b.stock_min
         pref = _offre_preferee(offres.get(b.id, []))
         colis = (pref.colisage if pref and pref.colisage else None) or b.colisage
-        manque = max(0, objectif - reste) if b.reassort else 0
+        manque = max(0, math.ceil(round(objectif - reste, 3))) if b.reassort else 0
         if manque and arrondi_colis and colis and colis > 1:
             manque = math.ceil(manque / colis) * colis
         sortie.append({
-            "boisson_id": str(b.id), "nom": b.nom, "categorie": b.categorie, "unite": b.unite, "reste": reste,
+            "boisson_id": str(b.id), "nom": b.nom, "categorie": b.categorie, "unite": b.unite, "reste": nombre(reste),
+            "reste_source": source, "unite_stock": b.unite_stock or "bouteille",
+            "dernier_inventaire_le": b.dernier_inventaire_le.isoformat() if b.dernier_inventaire_le else None,
             "stock_min": b.stock_min, "stock_max": b.stock_max, "colisage": colis, "reassort": b.reassort,
             "sous_le_minimum": reste < b.stock_min, "a_commander": manque,
             "fournisseur_id": str(pref.fournisseur_id) if pref else None,

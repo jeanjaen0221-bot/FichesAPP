@@ -678,3 +678,58 @@ def pdf_bon_commande(bon: dict[str, Any], restaurant: dict[str, Any]) -> bytes:
     SimpleDocTemplate(tampon, pagesize=A4, leftMargin=1.6 * cm, rightMargin=1.6 * cm, topMargin=1.5 * cm,
                       bottomMargin=1.5 * cm, title=f"Bon de commande {bon['numero']}").build(histoire)
     return tampon.getvalue()
+
+
+def pdf_stock(donnees: dict[str, Any], restaurant: dict[str, Any], filtres: Optional[list[str]] = None) -> bytes:
+    """État du stock de boissons, par emplacement (A4 paysage, noir et blanc lisible)."""
+    from datetime import datetime
+
+    from reportlab.lib.pagesizes import landscape
+
+    st = _styles()
+    petit = ParagraphStyle("cellule", parent=st["texte"], fontSize=8, leading=10)
+    entete = ParagraphStyle("entete", parent=petit, fontName="Helvetica-Bold")
+    lieux = donnees["emplacements"]
+    titre = f"Stock boissons – {restaurant.get('restaurant_nom') or 'Restaurant Albert'}"
+    sous = f"Édité le {datetime.now().strftime('%d/%m/%Y à %H:%M')} · {donnees['nombre']} référence(s)"
+    if donnees.get("sous_le_minimum"):
+        sous += f" · {donnees['sous_le_minimum']} sous le minimum"
+    if filtres:
+        sous += " · Filtre : " + ", ".join(filtres)
+    histoire: list = [Paragraph(echapper(titre), st["titre"]), Paragraph(echapper(sous), st["petit"]), Spacer(1, 8)]
+
+    def q(x: Any) -> str:
+        return "" if x is None else str(x).replace(".", ",")
+
+    data = [[Paragraph(h, entete) for h in ("Boisson", "Unité", *[echapper(e["nom"]) for e in lieux], "Total",
+                                             "Min / max", "Inventaire")]]
+    alertes = []
+    for i, b in enumerate(donnees["boissons"], start=1):
+        detail = " · ".join(x for x in (b.get("categorie"), b.get("marque"), b.get("format")) if x)
+        nom = f"<b>{echapper(b['nom'])}</b>" + (f"<br/><font size=7 color='#6b7280'>{echapper(detail)}</font>" if detail else "")
+        total = q(b["total"]) if b.get("stock_connu") else "—"
+        data.append([Paragraph(nom, petit), (b["unite_stock_libelle"] or "").replace("₂", "2"),
+                     *[q(b["quantites"].get(e["code"])) for e in lieux],
+                     Paragraph(f"<b>{total}</b>" + (" !" if b["sous_le_minimum"] else ""), petit),
+                     f"{b['stock_min']} / {b['stock_max']}", (b.get("dernier_inventaire_le") or "")[:10]])
+        if b["sous_le_minimum"]:
+            alertes.append(i)
+    n = len(lieux)
+    largeurs = [6.2 * cm, 2.0 * cm, *[(26.5 - 6.2 - 2.0 - 1.7 - 2.0 - 2.2) / max(n, 1) * cm] * n, 1.7 * cm, 2.0 * cm, 2.2 * cm]
+    t = Table(data, colWidths=largeurs, repeatRows=1)
+    style = [("BACKGROUND", (0, 0), (-1, 0), FOND), ("LINEBELOW", (0, 0), (-1, 0), 0.8, NOIR),
+             ("LINEBELOW", (0, 1), (-1, -1), 0.25, BORDURE), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+             ("ALIGN", (2, 1), (-1, -1), "CENTER"), ("FONTSIZE", (0, 1), (-1, -1), 8.5),
+             ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]
+    for i in alertes:
+        style.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#f3f4f6")))
+    t.setStyle(TableStyle(style))
+    histoire.append(t)
+    if alertes:
+        histoire += [Spacer(1, 6), Paragraph("« ! » : total sous le stock minimum.", st["petit"])]
+    if not donnees["boissons"]:
+        histoire.append(Paragraph("Aucune boisson pour ce filtre.", st["texte"]))
+    tampon = io.BytesIO()
+    SimpleDocTemplate(tampon, pagesize=landscape(A4), leftMargin=1.2 * cm, rightMargin=1.2 * cm, topMargin=1.2 * cm,
+                      bottomMargin=1.2 * cm, title="Stock boissons").build(histoire)
+    return tampon.getvalue()

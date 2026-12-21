@@ -2,29 +2,32 @@ import { FormEvent, Fragment, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, Echec, formatInstant, messageErreur } from '../api'
 import { Champ, EnTete, Erreur, Pastille, Statut, useAction, useCharger } from '../composants/ui'
+import Inventaire from './Inventaire'
 
 type Offre = { fournisseur_id: string; fournisseur: string; reference: string | null; prix_achat_centimes: number | null; prix_achat: string | null; colisage: number | null; prefere: boolean }
-type Boisson = { id: string; nom: string; categorie: string | null; unite: string | null; stock_min: number; stock_max: number; colisage: number | null; reassort: boolean; actif: boolean; fournisseurs: Offre[]; fournisseur_prefere: string | null }
+type Boisson = { id: string; nom: string; categorie: string | null; unite: string | null; unite_stock: string; marque: string | null; format: string | null; version: number; stock_min: number; stock_max: number; colisage: number | null; reassort: boolean; actif: boolean; fournisseurs: Offre[]; fournisseur_prefere: string | null }
 type Fournisseur = { id: string; nom: string; email: string | null; telephone: string | null; notes: string | null; actif: boolean }
-type LigneReassort = { boisson_id: string; nom: string; categorie: string | null; unite: string | null; reste: number; stock_min: number; stock_max: number; colisage: number | null; reassort: boolean; sous_le_minimum: boolean; a_commander: number; fournisseur: string | null }
+type LigneReassort = { boisson_id: string; nom: string; categorie: string | null; unite: string | null; reste: number; reste_source: 'stock' | 'saisi' | 'inconnu'; unite_stock: string; dernier_inventaire_le: string | null; stock_min: number; stock_max: number; colisage: number | null; reassort: boolean; sous_le_minimum: boolean; a_commander: number; fournisseur: string | null }
 export type BonCommande = {
   id: string; numero: string; version: number; statut: string; statut_libelle: string; fournisseur_id: string | null; fournisseur: string | null
   fournisseur_email: string | null; note: string | null; total_achat: string; prix_manquants: boolean; cree_le: string; envoye_le: string | null; recu_le: string | null
   lignes: { id: string; boisson_id: string | null; libelle: string; unite: string | null; reference: string | null; quantite: number; prix_achat: string | null }[]
 }
 
-const ONGLETS = [['reassort', 'Réassort'], ['commandes', 'Bons de commande'], ['boissons', 'Boissons'], ['fournisseurs', 'Fournisseurs']] as const
+const ONGLETS = [['inventaire', 'Inventaire'], ['reassort', 'Réassort'], ['commandes', 'Bons de commande'], ['boissons', 'Boissons'], ['fournisseurs', 'Fournisseurs']] as const
+const UNITES_STOCK: Record<string, string> = { bouteille: 'bouteilles', fut: 'fûts', litre: 'litres', co2: 'bonbonnes CO₂', canette: 'canettes', piece: 'pièces', carton: 'cartons' }
 export const STATUT_COULEUR: Record<string, string> = { brouillon: 'brouillon', envoye: 'transmis', recu: 'realisee', annule: 'annulee' }
 
 export default function Achats() {
   const [params, setParams] = useSearchParams()
-  const onglet = params.get('onglet') ?? 'reassort'
+  const onglet = params.get('onglet') ?? 'inventaire'
   return (
     <>
-      <EnTete titre="Achats" sousTitre="Boissons, stock, bons de commande fournisseurs. Les prix d'achat sont séparés des prix de vente." />
+      <EnTete titre="Achats" sousTitre="Stock de boissons, réassort, bons de commande fournisseurs. Les prix d'achat sont séparés des prix de vente." />
       <div className="onglets">
         {ONGLETS.map(([cle, libelle]) => <button key={cle} className={onglet === cle ? 'actif' : ''} onClick={() => setParams({ onglet: cle })}>{libelle}</button>)}
       </div>
+      {onglet === 'inventaire' && <Inventaire />}
       {onglet === 'reassort' && <Reassort />}
       {onglet === 'commandes' && <Commandes />}
       {onglet === 'boissons' && <Boissons />}
@@ -35,20 +38,14 @@ export default function Achats() {
 
 function Reassort() {
   const naviguer = useNavigate()
-  const [restant, setRestant] = useState<Record<string, number>>(() => {
-    try { return JSON.parse(localStorage.getItem('albert.reassort') ?? '{}') } catch { return {} }
-  })
   const [cible, setCible] = useState<'max' | 'min'>('max')
   const [quantites, setQuantites] = useState<Record<string, number>>({})
-  const { donnees, erreur, recharger } = useCharger(() => api.post<LigneReassort[]>('/api/achats/reassort', { restant, cible }), [cible])
+  // Le stock vient de l'onglet Inventaire (enregistré sur le serveur) : plus rien n'est saisi ici.
+  const { donnees, erreur, recharger } = useCharger(() => api.post<LigneReassort[]>('/api/achats/reassort', { cible }), [cible])
   const action = useAction()
   const lignes = (donnees ?? []).filter((l) => l.reassort)
+  const inconnus = lignes.filter((l) => l.reste_source === 'inconnu').length
 
-  const saisir = (id: string, valeur: number) => {
-    const suivant = { ...restant, [id]: valeur }
-    setRestant(suivant)
-    try { localStorage.setItem('albert.reassort', JSON.stringify(suivant)) } catch { /* stockage indisponible */ }
-  }
   const qte = (l: LigneReassort) => quantites[l.boisson_id] ?? l.a_commander
   const commander = async () => {
     const r = await action.lancer(() => api.post<BonCommande[]>('/api/achats/reassort/commander', {
@@ -66,10 +63,11 @@ function Reassort() {
         <button onClick={() => recharger()}>Recalculer</button>
         <button className="principal" onClick={commander} disabled={!total || action.enCours}>Préparer les bons de commande ({total})</button>
       </div>
-      <p className="aide">Saisir ce qui reste en stock, puis « Recalculer ». Un bon de commande en brouillon est préparé pour chaque fournisseur préféré.</p>
+      <p className="aide">Le stock est celui de l'onglet <Link to="/achats?onglet=inventaire">Inventaire</Link>. Les bons sont préparés en brouillon (un par fournisseur préféré) seulement quand vous cliquez : rien n'est commandé ni envoyé automatiquement.</p>
+      {inconnus > 0 && <div className="bandeau attention">{inconnus} boisson(s) jamais comptée(s) : stock compté comme 0. Les compter dans l'onglet Inventaire.</div>}
       <Erreur message={erreur || action.erreur} />
       <table className="tableau">
-        <thead><tr><th>Boisson</th><th>Fournisseur</th><th className="droite">Min / max</th><th className="droite">Colis</th><th className="droite">Reste</th><th className="droite">À commander</th></tr></thead>
+        <thead><tr><th>Boisson</th><th>Fournisseur</th><th className="droite">Min / max</th><th className="droite">Colis</th><th className="droite">En stock</th><th className="droite">À commander</th></tr></thead>
         <tbody>
           {lignes.map((l) => (
             <tr key={l.boisson_id} className={l.sous_le_minimum ? 'ligne-alerte' : ''}>
@@ -77,7 +75,7 @@ function Reassort() {
               <td>{l.fournisseur ?? <span className="muet">à choisir</span>}</td>
               <td className="droite">{l.stock_min} / {l.stock_max} {l.unite}</td>
               <td className="droite">{l.colisage ?? '—'}</td>
-              <td className="droite"><input className="etroit" type="number" min={0} value={restant[l.boisson_id] ?? ''} onChange={(e) => saisir(l.boisson_id, Number(e.target.value))} /></td>
+              <td className="droite">{l.reste_source === 'inconnu' ? <span className="muet" title="Jamais compté">— </span> : String(l.reste).replace('.', ',')}</td>
               <td className="droite"><input className="etroit" type="number" min={0} value={qte(l)} onChange={(e) => setQuantites({ ...quantites, [l.boisson_id]: Number(e.target.value) })} /></td>
             </tr>
           ))}
@@ -160,7 +158,7 @@ function Boissons() {
         </div>
         <Erreur message={erreur || action.erreur} />
         <table className="tableau">
-          <thead><tr><th>Boisson</th><th>Catégorie</th><th>Unité</th><th className="droite">Min</th><th className="droite">Max</th><th className="droite">Colis</th><th>Fournisseur préféré</th><th>Réassort</th><th>Active</th></tr></thead>
+          <thead><tr><th>Boisson</th><th>Catégorie</th><th>Unité</th><th>Stock compté en</th><th>Format</th><th className="droite">Min</th><th className="droite">Max</th><th className="droite">Colis</th><th>Fournisseur préféré</th><th>Réassort</th><th>Active</th></tr></thead>
           <tbody>
             {visibles.map((b) => (
               <Fragment key={b.id}>
@@ -168,6 +166,10 @@ function Boissons() {
                   <td><button className="lien" onClick={() => setOuverte(ouverte === b.id ? null : b.id)}>{b.nom}</button></td>
                   <td><input defaultValue={b.categorie ?? ''} onBlur={(e) => e.target.value !== (b.categorie ?? '') && maj(b, { categorie: e.target.value })} /></td>
                   <td><input defaultValue={b.unite ?? ''} onBlur={(e) => e.target.value !== (b.unite ?? '') && maj(b, { unite: e.target.value })} /></td>
+                  <td><select value={b.unite_stock} onChange={(e) => maj(b, { unite_stock: e.target.value })}>
+                    {Object.entries(UNITES_STOCK).map(([c, l]) => <option key={c} value={c}>{l}</option>)}
+                  </select></td>
+                  <td><input defaultValue={b.format ?? ''} placeholder="33 cl, fût 20 L…" onBlur={(e) => e.target.value !== (b.format ?? '') && maj(b, { format: e.target.value })} /></td>
                   <td className="etroit"><input type="number" min={0} defaultValue={b.stock_min} onBlur={(e) => Number(e.target.value) !== b.stock_min && maj(b, { stock_min: Number(e.target.value) })} /></td>
                   <td className="etroit"><input type="number" min={0} defaultValue={b.stock_max} onBlur={(e) => Number(e.target.value) !== b.stock_max && maj(b, { stock_max: Number(e.target.value) })} /></td>
                   <td className="etroit"><input type="number" min={1} defaultValue={b.colisage ?? ''} onBlur={(e) => Number(e.target.value || 0) !== (b.colisage ?? 0) && maj(b, { colisage: e.target.value ? Number(e.target.value) : null })} /></td>
@@ -176,7 +178,7 @@ function Boissons() {
                   <td><input type="checkbox" checked={b.actif} onChange={(e) => maj(b, { actif: e.target.checked })} /></td>
                 </tr>
                 {ouverte === b.id && (
-                  <tr><td colSpan={9}><Offres boisson={b} fournisseurs={fournisseurs ?? []} surEnregistrer={(offres) => maj(b, { fournisseurs: offres })} /></td></tr>
+                  <tr><td colSpan={11}><Offres boisson={b} fournisseurs={fournisseurs ?? []} surEnregistrer={(offres) => maj(b, { fournisseurs: offres })} /></td></tr>
                 )}
               </Fragment>
             ))}

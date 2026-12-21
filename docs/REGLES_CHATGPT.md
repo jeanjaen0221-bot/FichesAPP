@@ -8,7 +8,7 @@ Il a deux usages :
 
 Analyse complète et décisions : [`REFONTE_ANALYSE.md`](./REFONTE_ANALYSE.md).
 
-> **Implémenté** dans `v2/backend/albert/mcp/` : les outils ci-dessous et les droits `lecture`, `fiches:ecrire`, `devis:preparer`, `plaintes:preparer`, `achats:preparer`, `gmail:lire`. Les consignes réellement envoyées à ChatGPT sont dans `v2/backend/albert/mcp/consignes.txt` (version à jour de la §6).
+> **Implémenté** dans `v2/backend/albert/mcp/` : les outils ci-dessous et les droits `lecture`, `fiches:ecrire`, `devis:preparer`, `plaintes:preparer`, `achats:preparer`, `stock:ecrire`, `gmail:lire`. Les consignes réellement envoyées à ChatGPT sont dans `v2/backend/albert/mcp/consignes.txt` (version à jour de la §6).
 
 Rappel des décisions :
 - **D1** L'outil prépare des **devis**, il ne fait pas de factures.
@@ -31,7 +31,7 @@ Rappel des décisions :
 | Canal | Serveur **MCP** à l'adresse `https://<domaine>/mcp`, ajouté dans ChatGPT comme connecteur |
 | Connexion | OAuth 2.1 + PKCE avec un compte de l'outil. Chaque action est faite **au nom de cette personne** 🔒 |
 | Qui | Comptes ayant la permission `chatgpt` *(à valider : admins seulement ou personnel)* 🔒 |
-| Droits | Scopes accordés à la connexion : `lecture`, `fiches:ecrire`, `devis:preparer`, `gmail:lire`, `plaintes:preparer`, `achats:preparer`, `salle:lire` 🔒 |
+| Droits | Scopes accordés à la connexion : `lecture`, `fiches:ecrire`, `devis:preparer`, `gmail:lire`, `plaintes:preparer`, `achats:preparer`, `stock:ecrire`, `salle:lire` 🔒 |
 | Révocation | Depuis l'outil (Paramètres → Connexions ChatGPT), effet immédiat 🔒 |
 | Traçabilité | Chaque appel est enregistré dans le journal d'audit avec le canal `chatgpt` 🔒 |
 
@@ -218,8 +218,31 @@ Conventions 🔒 :
 |---|---|---|---|
 | `salle_lire` | `lecture` | `date`, `service?` (`midi`/`soir`) | tables et fiches affectées |
 | `plainte_preparer` | `plaintes:preparer` | `recit`, `client_id?`, `fiche_id?`, `date?`, `heure?` | brouillon ; §3.5.3 |
-| `reassort_lire` | `achats:preparer` | `restant?` (quantités restantes par boisson) | suggestions calculées par l'outil |
+| `reassort_lire` | `achats:preparer` | `restant?` (remplace ponctuellement le stock enregistré), `cible?` (`max`/`min`) | calculé sur le stock enregistré ; `reste_source` = stock / saisi / inconnu ; ne commande rien |
 | `achat_preparer` | `achats:preparer` | `fournisseur_id`, `lignes` (`boisson_id`, `quantite`), `note?`, `cle_idempotence` | brouillon ; aucun envoi |
+
+### Stock de boissons
+Le stock réel est enregistré par boisson × emplacement (`grand_bar`, `reserve_cota`, `reserve_moins_4`, `reserve_boissons`,
+`frigo_salle`). `stock_min` / `stock_max` sont des seuils, jamais le stock. Un inventaire **remplace** les quantités comptées
+(jamais d'addition) ; une boisson absente de l'inventaire n'est jamais remise à zéro ; une ligne sans emplacement, sans quantité
+lisible ou dont la boisson n'est pas reconnue avec certitude n'est pas enregistrée. Aucune conversion d'unité automatique.
+Aucun bon de commande n'est créé par ces outils. Chaque écriture est journalisée (canal `chatgpt`).
+
+| Outil | Scope | Paramètres | Règles |
+|---|---|---|---|
+| `stock_lister` | `lecture` | `categorie?`, `emplacement?`, `recherche?`, `sous_le_minimum?` | quantités par emplacement, total, seuils, version, dernier inventaire |
+| `stock_lire` | `lecture` | `boisson_id` | idem + derniers mouvements |
+| `stock_historique` | `lecture` | `boisson_id?`, `emplacement?`, `inventaire_id?`, `limite?` | avant / après / écart / qui / quand ; inventaires importés |
+| `boissons_rechercher` | `lecture` | `recherche`, `limite?` | recherche tolérante (accents, fautes, formats), score |
+| `stock_importer_apercu` | `lecture` | `lignes` [{`nom` ou `boisson_id`, `emplacement`, `quantite`, `unite?`} ou {`nom`, `quantites`: {emplacement: qté}}], `emplacement_defaut?` | n'écrit rien ; `lignes_pretes`, `lignes_a_trancher` (probable, ambigu, incertain, inconnu, doublon, invalide), `propositions_a_valider`, `references_non_comptees` |
+| `stock_importer_confirmer` | `stock:ecrire` | `lignes` [{`boisson_id`, `emplacement`, `quantite`, `version?`}], `cle_idempotence`, `date_comptage?`, `source?` | tout ou rien (transaction) ; idempotent ; rapport + `stocks_enregistres` |
+| `stock_modifier` | `stock:ecrire` | `boisson_id`, `emplacement`, `quantite`, `version`, `motif?` | valeur absolue ; `conflit_version` si le stock a changé |
+| `boisson_creer` | `stock:ecrire` | `nom`, `categorie?`, `unite_stock?` (bouteille, fut, litre, co2, canette, piece, carton), `marque?`, `format?`, `stock_min?`, `stock_max?`, `colisage?`, `conditionnement?`, `alias?` | sans stock ; ni prix ni fournisseur |
+| `boisson_modifier` | `stock:ecrire` | `boisson_id`, `version`, `changements` | prix d'achat et fournisseurs refusés |
+
+Parcours attendu pour « Mets à jour le stock à partir de cet inventaire » : lire le document → lignes sans rien inventer
+(demander l'emplacement s'il manque) → `stock_importer_apercu` → faire trancher les lignes douteuses par l'utilisateur
+→ `stock_importer_confirmer` (une clé d'idempotence unique) → relire `stocks_enregistres` et résumer.
 
 ### Emails (`gmail:lire`)
 | Outil | Paramètres |
@@ -331,7 +354,7 @@ PLAINTES
 - Rédige le rapport en brouillon avec plainte_preparer à partir du récit de l'utilisateur : ton neutre et factuel, ordre chronologique, rien d'inventé (laisse vide ce qui n'est pas dit), gravité faible, moyen ou eleve. Rattache-le au client ou à la fiche si l'utilisateur les cite (cherche-les d'abord). L'équipe le relit et le valide dans l'outil.
 
 COMMANDES FOURNISSEURS
-- Prépare un bon de commande en brouillon avec achat_preparer, à partir de reassort_lire (avec le stock restant que donne l'utilisateur) ou de la liste qu'il te donne. N'invente aucune quantité. Tu n'envoies rien au fournisseur : l'équipe relit et envoie le bon depuis l'outil.
+- Voir backend/albert/mcp/consignes.txt, sections « STOCK DE BOISSONS » et « COMMANDES FOURNISSEURS » (le réassort part du stock enregistré).
 
 APRÈS L'ÉVÉNEMENT
 - Si l'utilisateur donne le réel (couverts réels, extras), prépare le bon pour facturation avec bon_facturation_preparer (le devis doit être accepté) et résume l'écart avec le devis.

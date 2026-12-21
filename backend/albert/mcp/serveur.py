@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import AnyHttpUrl
+from pydantic import AnyHttpUrl, BaseModel, Field
 from starlette.responses import Response
 
 from mcp.server import MCPServer
@@ -27,7 +27,7 @@ from ..db import session_contexte
 from ..domain.erreurs import ErreurMetier
 from ..models import Utilisateur
 from ..services import achats, bons, catalogue, clients, comptes, devis, fiches, gmail, plaintes, salle
-from ..services import poste_zenchef
+from ..services import poste_zenchef, stock
 from . import liens
 from .oauth import SCOPES, SCOPES_PERMIS, FournisseurOAuth, url_ressource, utilisateur_autorise
 
@@ -341,11 +341,13 @@ def plainte_preparer(recit: str, date: Optional[str] = None, heure: Optional[str
 # --------------------------------------------------------------- commandes fournisseurs
 
 @serveur.tool(annotations=LECTURE)
-def reassort_lire(restant: Optional[dict] = None) -> dict:
-    """Quantités de boissons à commander, calculées par l'outil. restant : {boisson_id: quantité restante en stock}
-    donnée par l'utilisateur (0 si non précisé). Renvoie aussi le fournisseur préféré de chaque boisson."""
+def reassort_lire(restant: Optional[dict] = None, cible: Literal["max", "min"] = "max") -> dict:
+    """Quantités de boissons à commander, calculées par l'outil à partir du STOCK ENREGISTRÉ (onglet Inventaire).
+    restant (facultatif) : {boisson_id: quantité} pour remplacer ponctuellement le stock enregistré, sans l'écrire.
+    reste_source indique d'où vient le reste : stock, saisi ou inconnu (jamais compté : à vérifier avant de commander).
+    Ne commande rien : pour un bon en brouillon, utiliser achat_preparer."""
     def lire(s, a):
-        return {"reassort": [r for r in achats.reassort(s, restant or {}) if r["reassort"]]}
+        return {"reassort": [r for r in achats.reassort(s, restant or None, cible) if r["reassort"]]}
     return executer("achats:preparer", lire)
 
 
@@ -357,6 +359,140 @@ def achat_preparer(lignes: list[dict], cle_idempotence: str, fournisseur_id: Opt
     relit et l'envoie elle-même au fournisseur."""
     return executer("achats:preparer", lambda s, a: {"commande": achats.bon_dict(
         achats.creer_bon(s, a, fournisseur_id, lignes, note, cle_idempotence))})
+
+
+# --------------------------------------------------------------- stock de boissons
+
+EMPLACEMENT_AIDE = ("Code d'emplacement : grand_bar, reserve_cota, reserve_moins_4, reserve_boissons, frigo_salle "
+                    "(le nom « Grand bar », « Réserve niveau -4 »… est aussi accepté).")
+UniteStock = Literal["bouteille", "fut", "litre", "co2", "canette", "piece", "carton"]
+
+
+class LigneInventaire(BaseModel):
+    """Une quantité comptée : une boisson, un emplacement, un nombre."""
+
+    nom: Optional[str] = Field(None, description="Nom du produit tel qu'écrit sur l'inventaire (si pas de boisson_id).")
+    boisson_id: Optional[str] = Field(None, description="Identifiant de la boisson (obligatoire pour une "
+                                                        "correspondance « probable » ou « ambiguë » confirmée).")
+    emplacement: Optional[str] = Field(None, description=EMPLACEMENT_AIDE + " Jamais deviné : laisser vide si inconnu.")
+    quantite: Optional[float] = Field(None, description="Quantité comptée dans l'unité de stock de la boisson "
+                                                              "(bouteilles, fûts, litres, bonbonnes CO₂…). Jamais inventée.")
+    unite: Optional[str] = Field(None, description="Unité lue sur l'inventaire, si elle est écrite (contrôle : "
+                                                   "aucune conversion automatique).")
+    quantites: Optional[dict[str, float]] = Field(None, description="Variante : {emplacement: quantité} pour "
+                                                                     "plusieurs emplacements sur une même ligne.")
+    version: Optional[int] = Field(None, description="Version de la boisson lue dans l'aperçu (contrôle de conflit).")
+
+
+def _lignes(lignes: list[LigneInventaire]) -> list[dict]:
+    return [l.model_dump(exclude_none=True) if isinstance(l, BaseModel) else l for l in lignes]
+
+
+@serveur.tool(annotations=LECTURE)
+def stock_lister(categorie: Optional[str] = None, emplacement: Optional[str] = None, recherche: Optional[str] = None,
+                 sous_le_minimum: bool = False) -> dict:
+    """Stock réel des boissons : quantité par emplacement, total, stock_min / stock_max (seuils, PAS le stock),
+    unité de stock, version et date du dernier inventaire. quantites[emplacement] = null : jamais compté là.
+    Filtres facultatifs : categorie, emplacement (code ou nom), recherche (texte), sous_le_minimum."""
+    return executer("lecture", lambda s, a: stock.lister(s, categorie, emplacement, recherche, sous_le_minimum))
+
+
+@serveur.tool(annotations=LECTURE)
+def stock_lire(boisson_id: str) -> dict:
+    """Stock d'une boisson : quantités par emplacement, total, seuils, version, derniers mouvements."""
+    return executer("lecture", lambda s, a: {"stock": stock.lire(s, boisson_id)})
+
+
+@serveur.tool(annotations=ECRITURE)
+def stock_modifier(boisson_id: str, emplacement: str, quantite: float, version: int,
+                   motif: Optional[str] = None) -> dict:
+    """Fixer la quantité d'UNE boisson à UN emplacement (valeur absolue : elle remplace l'ancienne, n'additionne pas).
+    version : celle lue avec stock_lire ou stock_lister (refus « conflit_version » si le stock a changé entre-temps).
+    emplacement : grand_bar, reserve_cota, reserve_moins_4, reserve_boissons, frigo_salle (ou leur nom).
+    Renvoie le stock enregistré pour vérification."""
+    return executer("stock:ecrire", lambda s, a: stock.modifier(s, a, boisson_id, emplacement, quantite, version, motif))
+
+
+@serveur.tool(annotations=LECTURE)
+def stock_importer_apercu(lignes: list[LigneInventaire], emplacement_defaut: Optional[str] = None) -> dict:
+    """ÉTAPE 1 d'un inventaire (n'enregistre rien). lignes_a_trancher : statut probable | ambigu | incertain |
+    inconnu | doublon | invalide, problèmes, candidats (id, nom, score), quantité actuelle. lignes_pretes : résumé
+    des lignes reconnues avec certitude (quantité lue et quantité actuelle).
+    emplacement_defaut : seulement si TOUT l'inventaire a été compté au même endroit. lignes_pretes peuvent être
+    passées telles quelles à stock_importer_confirmer ; propositions_a_valider (correspondances probables : les montrer à
+    l'utilisateur, puis ajouter celles qu'il valide) et references_non_comptees (elles ne seront pas modifiées)."""
+    return executer("lecture", lambda s, a: stock.apercu_compact(stock.apercu(s, _lignes(lignes), emplacement_defaut)))
+
+
+@serveur.tool(annotations=ECRITURE)
+def stock_importer_confirmer(lignes: list[LigneInventaire], cle_idempotence: str, date_comptage: Optional[str] = None,
+                             source: Optional[str] = None) -> dict:
+    """ÉTAPE 2 : enregistrer un inventaire physique validé. Chaque ligne REMPLACE la quantité de la boisson à cet
+    emplacement ; les boissons absentes ne changent pas (jamais mises à zéro). Tout ou rien : une seule ligne
+    invalide et rien n'est enregistré (details.erreurs liste les lignes). Donner boisson_id pour chaque ligne
+    (ou un nom reconnu avec certitude). cle_idempotence : identifiant unique de cet inventaire (rejouer = même
+    résultat, sans double écriture). date_comptage : AAAA-MM-JJ. source : ex. « Inventaire PDF du 20/12 ».
+    Renvoie le rapport et les stocks enregistrés pour vérification. Ne crée aucune commande."""
+    return executer("stock:ecrire", lambda s, a: stock.confirmer(s, a, _lignes(lignes), cle_idempotence,
+                                                                 date_comptage, source))
+
+
+@serveur.tool(annotations=LECTURE)
+def stock_historique(boisson_id: Optional[str] = None, emplacement: Optional[str] = None,
+                     inventaire_id: Optional[str] = None, limite: int = 50) -> dict:
+    """Historique des changements de stock (avant, après, écart, qui, quand, inventaire ou correction)
+    et liste des derniers inventaires importés. Filtres facultatifs."""
+    return executer("lecture", lambda s, a: stock.historique(s, boisson_id, emplacement, inventaire_id, limite))
+
+
+@serveur.tool(annotations=LECTURE)
+def boissons_rechercher(recherche: str, limite: int = 10) -> dict:
+    """Chercher une boisson par son nom, même mal orthographié (accents, format « 33cl », marque…).
+    Renvoie id, nom, catégorie, format, unité de stock, version et un score de ressemblance."""
+    return executer("lecture", lambda s, a: {"boissons": stock.rechercher(s, recherche, limite)})
+
+
+def _boisson(s, b) -> dict:
+    offres = achats._offres(s).get(b.id)
+    d = achats.boisson_dict(b, offres)
+    d.pop("fournisseurs", None)
+    return {"boisson": d, "stock": stock.lire(s, b.id, mouvements=0)}
+
+
+@serveur.tool(annotations=ECRITURE)
+def boisson_creer(nom: str, categorie: Optional[str] = None, unite_stock: UniteStock = "bouteille",
+                  marque: Optional[str] = None, format: Optional[str] = None, stock_min: int = 0, stock_max: int = 0,
+                  colisage: Optional[int] = None, conditionnement: Optional[str] = None,
+                  alias: Optional[list[str]] = None) -> dict:
+    """Créer une boisson (référence de stock), sans stock : le stock se fixe ensuite par inventaire ou stock_modifier.
+    Vérifier d'abord avec boissons_rechercher qu'elle n'existe pas. unite_stock : bouteille, fut, litre, co2
+    (bonbonne CO₂), canette, piece, carton. stock_min / stock_max : seuils de réassort, pas le stock.
+    alias : autres écritures du nom (reconnues aux prochains inventaires). Ne touche ni prix ni fournisseur."""
+    donnees = {k: v for k, v in {"nom": nom, "categorie": categorie, "unite_stock": unite_stock, "marque": marque,
+                                 "format": format, "stock_min": stock_min, "stock_max": stock_max,
+                                 "colisage": colisage, "conditionnement": conditionnement, "alias": alias}.items()
+               if v is not None}
+    return executer("stock:ecrire", lambda s, a: _boisson(s, achats.enregistrer_boisson(s, a, donnees)))
+
+
+CHAMPS_BOISSON_CHATGPT = ("nom", "categorie", "unite_stock", "marque", "format", "stock_min", "stock_max", "colisage",
+                          "conditionnement", "alias", "reassort", "actif")
+
+
+@serveur.tool(annotations=ECRITURE)
+def boisson_modifier(boisson_id: str, version: int, changements: dict) -> dict:
+    """Modifier la fiche d'une boisson. changements : {champ: valeur} parmi nom, categorie, unite_stock, marque,
+    format, stock_min, stock_max, colisage, conditionnement, alias, reassort, actif. version : celle lue avant.
+    Les prix d'achat et fournisseurs ne se modifient pas ici (dans l'outil, par l'équipe). Ne change pas le stock."""
+    def faire(s, a):
+        interdits = sorted(set(changements) - set(CHAMPS_BOISSON_CHATGPT))
+        if interdits:
+            raise ErreurMetier("valeur_non_permise", f"Champ(s) non modifiable(s) ici : {', '.join(interdits)}.",
+                               champ=interdits[0], valeurs_permises=list(CHAMPS_BOISSON_CHATGPT))
+        if not changements:
+            raise ErreurMetier("champ_obligatoire", "Aucun changement demandé.", champ="changements")
+        return _boisson(s, achats.enregistrer_boisson(s, a, {**changements, "version": version}, boisson_id))
+    return executer("stock:ecrire", faire)
 
 
 # --------------------------------------------------------------- e-mails (lecture seule)

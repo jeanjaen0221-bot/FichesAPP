@@ -21,7 +21,7 @@ Parcours : **Client → Fiche → Devis TVA comprise → transmis à la compta**
 | Salle | Plan de base (tables, zones, réglages) et plan de chaque service : fiches du jour + PDF de réservations, placement automatique ou à la main, PDF du service et PDF annoté ; la table apparaît sur la fiche |
 | Plaintes | Rapport rattaché au client et à la fiche, gravité, brouillon (ChatGPT) → ouverte → traitée, PDF |
 | Notes | Post-it de l'équipe sur le tableau de bord (auteur, épinglage) |
-| Achats | Boissons (stock min/max, colisage), fournisseurs et prix d'achat, réassort → un bon de commande par fournisseur, PDF/CSV, suivi envoyé → reçu ; import d'une carte (texte, CSV, PDF) |
+| Achats | **Inventaire** : stock réel par boisson et par emplacement (Grand bar, Réserve Cota, Réserve niveau -4, Réserve boissons, Frigo salle), import d'inventaire avec aperçu (CSV, PDF, JSON, texte), historique, export PDF/CSV, alertes sous le minimum ; boissons (stock min/max, unité de stock, colisage), fournisseurs et prix d'achat, réassort → un bon de commande par fournisseur, PDF/CSV, suivi envoyé → reçu ; import d'une carte (texte, CSV, PDF) |
 | ChatGPT | Adresse du connecteur, connexions actives, bouton « Couper » |
 | Journal | Qui a fait quoi, sur le site ou par ChatGPT (admin) |
 | Utilisateurs / Paramètres | Rôles admin / équipe / compta, droits « prix » et « chatgpt » ; coordonnées du restaurant, validité des devis ; allergènes ajoutés (avec icône) ; synchronisation Zenchef ; liaison Gmail |
@@ -91,7 +91,9 @@ Tests : `cd backend && python -m pytest` · Vérification du site : `cd frontend
 2. Dans ChatGPT, ajouter un connecteur personnalisé (serveur MCP distant) avec l'adresse `https://<votre-domaine>/mcp`,
    authentification OAuth.
 3. ChatGPT ouvre la page de connexion du restaurant : se connecter et cocher les droits accordés
-   (`lecture`, `fiches:ecrire`, `devis:preparer`, `plaintes:preparer`, `achats:preparer`, `gmail:lire`).
+   (`lecture`, `fiches:ecrire`, `devis:preparer`, `plaintes:preparer`, `achats:preparer`, `stock:ecrire`, `gmail:lire`).
+   Un connecteur créé avant l'ajout d'un droit (ex. `stock:ecrire`) doit être reconnecté (ou supprimé puis recréé)
+   pour l'obtenir.
 4. Les consignes données à ChatGPT sont dans `backend/albert/mcp/consignes.txt` (envoyées automatiquement par le connecteur).
 
 ChatGPT ne peut **jamais** : valider ou transmettre un devis ou un bon, toucher aux prix ou aux formules, supprimer quoi que ce soit,

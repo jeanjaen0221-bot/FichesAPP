@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     LargeBinary,
+    Numeric,
     String,
     Text,
     Time,
@@ -497,6 +498,77 @@ class Boisson(Base):
     reassort: Mapped[bool] = mapped_column(Boolean, default=True)
     actif: Mapped[bool] = mapped_column(Boolean, default=True)
     cree_le: Mapped[datetime] = _cree()
+    # Stock (0009). stock_min / stock_max sont des seuils, jamais le stock réel.
+    marque: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    format: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # « 33 cl », « fût 20 L »…
+    unite_stock: Mapped[str] = mapped_column(String(20), default="bouteille")  # bouteille, fut, litre, co2…
+    conditionnement: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # « caisse de 24 »
+    alias: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True, default=list)  # autres écritures reconnues à l'import
+    dernier_inventaire_le: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+    stocks: Mapped[list["StockBoisson"]] = relationship(back_populates="boisson", cascade="all, delete-orphan")
+
+
+class Emplacement(Base):
+    """Lieu de stockage : Grand bar, Réserve Cota… Identifié par un code stable."""
+
+    __tablename__ = "emplacement"
+
+    code: Mapped[str] = mapped_column(String(40), primary_key=True)
+    nom: Mapped[str] = mapped_column(String(100), unique=True)
+    ordre: Mapped[int] = mapped_column(Integer, default=0)
+    actif: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class StockBoisson(Base):
+    """Quantité d'une boisson à un emplacement (dans l'unité de stock de la boisson)."""
+
+    __tablename__ = "stock_boisson"
+
+    boisson_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("boisson.id"), primary_key=True)
+    emplacement_code: Mapped[str] = mapped_column(ForeignKey("emplacement.code"), primary_key=True)
+    quantite: Mapped[float] = mapped_column(Numeric(12, 3, asdecimal=False), default=0)
+    modifie_le: Mapped[datetime] = _modifie()
+
+    boisson: Mapped[Boisson] = relationship(back_populates="stocks")
+
+
+class InventaireStock(Base):
+    """Un import d'inventaire confirmé (comptage physique). Rejouer la même clé ne refait rien."""
+
+    __tablename__ = "inventaire_stock"
+
+    id: Mapped[uuid.UUID] = _id()
+    cle_idempotence: Mapped[str] = mapped_column(String(100), unique=True)
+    empreinte: Mapped[str] = mapped_column(String(64))
+    source: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    date_comptage: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    nb_lignes: Mapped[int] = mapped_column(Integer, default=0)
+    rapport: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    utilisateur_email: Mapped[str] = mapped_column(String(320), default="")
+    canal: Mapped[str] = mapped_column(String(20), default="site")
+    cree_le: Mapped[datetime] = _cree()
+
+
+class MouvementStock(Base):
+    """Historique : chaque changement de quantité, avec l'avant et l'après."""
+
+    __tablename__ = "mouvement_stock"
+
+    id: Mapped[uuid.UUID] = _id()
+    boisson_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("boisson.id"), index=True)
+    emplacement_code: Mapped[str] = mapped_column(ForeignKey("emplacement.code"))
+    avant: Mapped[Optional[float]] = mapped_column(Numeric(12, 3, asdecimal=False), nullable=True)
+    apres: Mapped[float] = mapped_column(Numeric(12, 3, asdecimal=False))
+    genre: Mapped[str] = mapped_column(String(20))  # inventaire, correction
+    motif: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    inventaire_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("inventaire_stock.id"), nullable=True, index=True)
+    utilisateur_email: Mapped[str] = mapped_column(String(320), default="")
+    canal: Mapped[str] = mapped_column(String(20), default="site")
+    cree_le: Mapped[datetime] = _cree()
+
+    boisson: Mapped[Boisson] = relationship()
 
 
 class BoissonFournisseur(Base):
