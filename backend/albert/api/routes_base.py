@@ -165,6 +165,8 @@ def chatgpt(acteur: Acteur = Depends(acteur_connecte), session: Session = Depend
         "autorise": utilisateur_autorise(u),
         "connexions": [{
             "id": str(c.id), "utilisateur": c.utilisateur.email, "application": c.client_nom, "droits": c.scopes,
+            "proprietaire": c.utilisateur_id == acteur.utilisateur_id,
+            "droits_disponibles": [k for k in SCOPES if k not in (c.scopes or [])],
             "cree_le": c.cree_le.isoformat(), "revoquee": c.revoquee,
             "derniere_utilisation": c.derniere_utilisation.isoformat() if c.derniere_utilisation else None,
         } for c in session.scalars(stmt.limit(100))],
@@ -187,6 +189,65 @@ def revoquer_connexion(connexion_id: str, acteur: Acteur = Depends(acteur_connec
     journaliser(session, acteur, "chatgpt.revoquer", "connexion_chatgpt", c.id, f"{c.client_nom} ({c.utilisateur.email})")
     session.commit()
     return {"ok": True}
+
+
+@router.put("/chatgpt/connexions/{connexion_id}/droits")
+def droits_connexion(connexion_id: str, donnees: dict = Body(...), acteur: Acteur = Depends(acteur_connecte),
+                     session: Session = Depends(session_db)):
+    """Modifier les droits d'une connexion ChatGPT existante.
+
+    Retirer : le propriétaire ou un administrateur. Ajouter : seulement le propriétaire, avec son mot de passe
+    (consentement explicite). Effet immédiat sur les jetons déjà émis (vérifiés à chaque appel).
+    """
+    import uuid
+
+    from ..domain.erreurs import ErreurMetier, interdit, introuvable
+    from ..mcp.oauth import OFFLINE, SCOPES, utilisateur_autorise
+    from ..models import ConnexionChatGPT
+    from ..services.comptes import verifier
+    from ..services.contexte import journaliser
+
+    try:
+        c = session.get(ConnexionChatGPT, uuid.UUID(connexion_id))
+    except ValueError:
+        c = None
+    proprietaire = c is not None and c.utilisateur_id == acteur.utilisateur_id
+    if c is None or acteur.est_chatgpt or (not proprietaire and not acteur.peut("admin")):
+        raise introuvable("Connexion")
+    if c.revoquee:
+        raise ErreurMetier("regle_metier", "Cette connexion est coupée : reconnecter ChatGPT pour en créer une nouvelle.")
+    d = corps(donnees)
+    demandes = d.get("droits")
+    if not isinstance(demandes, list) or not all(isinstance(x, str) for x in demandes):
+        raise ErreurMetier("valeur_non_permise", "« droits » : liste de droits attendue.", champ="droits",
+                           valeurs_permises=list(SCOPES))
+    inconnus = [x for x in demandes if x not in SCOPES]
+    if inconnus:
+        raise ErreurMetier("valeur_non_permise", f"Droit inconnu : {', '.join(inconnus)}.", champ="droits",
+                           valeurs_permises=list(SCOPES))
+    if "lecture" not in demandes:
+        raise ErreurMetier("regle_metier", "Le droit « lecture » est nécessaire (sinon, couper la connexion).",
+                           champ="droits")
+    avant = [x for x in (c.scopes or []) if x in SCOPES]
+    ajoutes = [x for x in SCOPES if x in demandes and x not in avant]
+    if ajoutes:
+        if not proprietaire:
+            raise interdit("Seul le propriétaire de la connexion peut lui accorder un droit supplémentaire.")
+        if not utilisateur_autorise(c.utilisateur):
+            raise interdit("Ce compte n'a plus le droit de connecter ChatGPT.")
+        if not verifier(str(d.get("mot_de_passe") or ""), c.utilisateur.mot_de_passe):
+            raise interdit("Mot de passe requis pour accorder un nouveau droit à ChatGPT.")
+    nouveaux = [x for x in SCOPES if x in demandes] + ([OFFLINE] if OFFLINE in (c.scopes or []) else [])
+    if nouveaux != list(c.scopes or []):
+        retires = [x for x in avant if x not in demandes]
+        c.scopes = nouveaux
+        journaliser(session, acteur, "chatgpt.droits", "connexion_chatgpt", c.id,
+                    f"{c.client_nom} ({c.utilisateur.email})"
+                    + (f" – ajout : {', '.join(ajoutes)}" if ajoutes else "")
+                    + (f" – retrait : {', '.join(retires)}" if retires else ""),
+                    avant={"droits": avant}, apres={"droits": [x for x in nouveaux if x in SCOPES]})
+        session.commit()
+    return {"id": str(c.id), "droits": c.scopes}
 
 
 # --------------------------------------------------------------- allergènes ajoutés (Paramètres)

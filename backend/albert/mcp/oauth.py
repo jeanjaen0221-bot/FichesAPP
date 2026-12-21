@@ -82,7 +82,15 @@ class FournisseurOAuth(OAuthAuthorizationServerProvider[AuthorizationCode, Refre
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         with session_contexte() as session:
             ligne = session.get(OAuthClient, client_id)
-            return OAuthClientInformationFull.model_validate(ligne.donnees) if ligne else None
+            if ligne is None:
+                return None
+            # Un client enregistré avant l'ajout d'un droit (ex. « stock:ecrire ») garde son ancienne liste :
+            # sans cela, la bibliothèque OAuth refuserait de le lui laisser demander (invalid_scope).
+            # Demander n'est pas obtenir : chaque droit reste soumis au consentement de l'utilisateur.
+            donnees = dict(ligne.donnees)
+            deja = (donnees.get("scope") or "").split()
+            donnees["scope"] = " ".join([*deja, *[x for x in SCOPES_PERMIS if x not in deja]])
+            return OAuthClientInformationFull.model_validate(donnees)
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         if not client_info.client_id:
@@ -99,7 +107,9 @@ class FournisseurOAuth(OAuthAuthorizationServerProvider[AuthorizationCode, Refre
     # ------------------------------------------------------------ autorisation
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         cle = secrets.token_urlsafe(32)
-        demandes = [s for s in (params.scopes or list(SCOPES)) if s in SCOPES_PERMIS]
+        # Sans « scope », ChatGPT demande tous les droits ; sinon seulement ceux listés. Les autres droits
+        # sont proposés sur la page de consentement, décochés : jamais accordés sans case cochée.
+        demandes = [s for s in (params.scopes or [*SCOPES, OFFLINE]) if s in SCOPES_PERMIS]
         with session_contexte() as session:
             session.execute(delete(OAuthAttente).where(OAuthAttente.expire_le < _maintenant()))
             session.add(OAuthAttente(cle=cle, genre="demande", expire_le=_maintenant() + timedelta(minutes=10), donnees={
@@ -107,7 +117,7 @@ class FournisseurOAuth(OAuthAuthorizationServerProvider[AuthorizationCode, Refre
                 "redirect_uri_provided_explicitly": params.redirect_uri_provided_explicitly,
                 "code_challenge": params.code_challenge, "client_id": client.client_id,
                 "client_nom": client.client_name or client.client_id, "state": params.state,
-                "resource": params.resource or url_ressource(), "scopes": demandes or list(SCOPES),
+                "resource": params.resource or url_ressource(), "scopes": demandes or [*SCOPES, OFFLINE],
             }))
             session.commit()
         return f"{url_ressource()}/connexion?demande={cle}"
@@ -119,9 +129,16 @@ class FournisseurOAuth(OAuthAuthorizationServerProvider[AuthorizationCode, Refre
         if demande is None:
             return HTMLResponse(_page("Demande expirée", "<p>La demande de connexion a expiré. Relancer la connexion "
                                       "depuis ChatGPT.</p>"), status_code=400)
-        cases = "".join(
-            f'<label class="case"><input type="checkbox" name="scope" value="{html.escape(s)}" checked> '
-            f"{html.escape(SCOPES[s])}</label>" for s in demande["scopes"] if s in SCOPES)
+        def case(s: str, coche: bool) -> str:
+            return (f'<label class="case"><input type="checkbox" name="scope" value="{html.escape(s)}"'
+                    f'{" checked" if coche else ""}> {html.escape(SCOPES[s])} <code>{html.escape(s)}</code></label>')
+
+        demandes = [s for s in demande["scopes"] if s in SCOPES]
+        autres = [s for s in SCOPES if s not in demandes]
+        cases = "".join(case(s, True) for s in demandes)
+        if autres:
+            cases += ('<p class="muted petit">Autres droits disponibles, non demandés par l\u2019application : '
+                      "accordés seulement si vous les cochez.</p>" + "".join(case(s, False) for s in autres))
         corps = f"""
 <p class="muted">« {html.escape(demande['client_nom'])} » demande l'accès à l'outil du restaurant avec votre compte.
 ChatGPT ne pourra jamais valider ni transmettre un devis, modifier un prix ou supprimer quoi que ce soit.</p>
@@ -152,7 +169,7 @@ ChatGPT ne pourra jamais valider ni transmettre un devis, modifier un prix ou su
             if not utilisateur_autorise(u):
                 return await self.page_connexion(request, "Ce compte n'a pas le droit de connecter ChatGPT "
                                                           "(à demander à un administrateur).")
-            scopes = [s for s in demande["scopes"] if s in choisis and s in SCOPES]
+            scopes = [s for s in SCOPES if s in choisis]
             if "lecture" not in scopes:
                 return await self.page_connexion(request, "Le droit « lecture » est nécessaire.")
             if OFFLINE in demande["scopes"]:
@@ -193,19 +210,23 @@ ChatGPT ne pourra jamais valider ni transmettre un devis, modifier un prix ou su
         return self._jetons(client.client_id, d["sujet"], d["connexion"], authorization_code.scopes)
 
     # ------------------------------------------------------------ jetons
-    def _emettre(self, genre: str, client_id: str, sujet: str, connexion: str, scopes: list[str], duree: int) -> str:
+    def _emettre(self, genre: str, client_id: str, sujet: str, connexion: str, scopes: list[str], duree: int,
+                 plafond: Optional[list[str]]) -> str:
         maintenant = int(time.time())
-        return jwt.encode({"typ": genre, "sub": sujet, "cid": connexion, "client_id": client_id, "scopes": scopes,
-                           "resource": url_ressource(), "iss": url_ressource(), "iat": maintenant,
-                           "exp": maintenant + duree, "jti": secrets.token_hex(8)},
-                          reglages.secret, algorithm="HS256")
+        contenu = {"typ": genre, "sub": sujet, "cid": connexion, "client_id": client_id, "scopes": scopes,
+                   "resource": url_ressource(), "iss": url_ressource(), "iat": maintenant,
+                   "exp": maintenant + duree, "jti": secrets.token_hex(8)}
+        if plafond is not None:
+            contenu["plafond"] = plafond
+        return jwt.encode(contenu, reglages.secret, algorithm="HS256")
 
-    def _jetons(self, client_id: str, sujet: str, connexion: str, scopes: list[str]) -> OAuthToken:
+    def _jetons(self, client_id: str, sujet: str, connexion: str, scopes: list[str],
+                plafond: Optional[list[str]] = None) -> OAuthToken:
         return OAuthToken(
-            access_token=self._emettre("mcp_acces", client_id, sujet, connexion, scopes, DUREE_ACCES),
+            access_token=self._emettre("mcp_acces", client_id, sujet, connexion, scopes, DUREE_ACCES, plafond),
             token_type="Bearer", expires_in=DUREE_ACCES, scope=" ".join(scopes),
             refresh_token=self._emettre("mcp_rafraichissement", client_id, sujet, connexion, scopes,
-                                        DUREE_RAFRAICHISSEMENT),
+                                        DUREE_RAFRAICHISSEMENT, plafond),
         )
 
     def _lire(self, jeton: str, genre: str) -> Optional[dict[str, Any]]:
@@ -224,8 +245,11 @@ ChatGPT ne pourra jamais valider ni transmettre un devis, modifier un prix ou su
                                          < _maintenant() - timedelta(minutes=5)):
                 connexion.derniere_utilisation = _maintenant()
                 session.commit()
-            # Les droits retirés dans l'outil s'appliquent aussi aux jetons déjà émis.
-            contenu["scopes"] = [s for s in contenu.get("scopes", []) if s in connexion.scopes]
+            # Les droits de la connexion (consentis par son propriétaire, modifiables dans FichesAPP › ChatGPT)
+            # font foi : un retrait ou un ajout s'applique aussitôt aux jetons déjà émis. Un jeton que le client
+            # a lui-même restreint (« plafond ») le reste.
+            plafond = contenu.get("plafond")
+            contenu["scopes"] = [s for s in connexion.scopes if plafond is None or s in plafond]
         return contenu
 
     async def load_access_token(self, token: str) -> AccessToken | None:
@@ -246,8 +270,11 @@ ChatGPT ne pourra jamais valider ni transmettre un devis, modifier un prix ou su
         c = self._lire(refresh_token.token, "mcp_rafraichissement")
         if c is None:
             raise ValueError("Connexion révoquée")
-        accordes = [s for s in (scopes or refresh_token.scopes) if s in refresh_token.scopes]
-        return self._jetons(client.client_id, c["sub"], c["cid"], accordes)
+        # Le renouvellement conserve les droits de la connexion ; il peut les restreindre, jamais les étendre
+        # (la bibliothèque refuse déjà tout droit absent de refresh_token.scopes).
+        accordes = [s for s in refresh_token.scopes if not scopes or s in scopes]
+        plafond = accordes if set(accordes) != set(refresh_token.scopes) else c.get("plafond")
+        return self._jetons(client.client_id, c["sub"], c["cid"], accordes, plafond)
 
     async def revoke_token(self, token: str, token_type_hint: str | None = None) -> None:  # type: ignore[override]
         try:

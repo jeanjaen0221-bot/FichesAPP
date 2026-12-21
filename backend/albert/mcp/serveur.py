@@ -68,7 +68,12 @@ def executer(scope: str, action: Callable[[Any, Any], Any]) -> dict[str, Any]:
             if u is None or not utilisateur_autorise(u):
                 raise ErreurMetier("interdit", "Ce compte ne peut plus utiliser ChatGPT.")
             if scope not in jeton.scopes:
-                raise ErreurMetier("interdit", f"Droit « {SCOPES[scope]} » non accordé à cette connexion ChatGPT.")
+                raise ErreurMetier(
+                    "interdit",
+                    f"Droit « {SCOPES[scope]} » ({scope}) non accordé à cette connexion ChatGPT. Le propriétaire du "
+                    "compte peut l'ajouter dans FichesAPP › ChatGPT › Connexions (« Modifier les droits »), ou "
+                    "reconnecter ChatGPT en cochant ce droit.",
+                    details={"droit_requis": scope, "droits_accordes": sorted(jeton.scopes)})
             acteur = comptes.acteur_de(u, canal="chatgpt", scopes=set(jeton.scopes))
             resultat = action(session, acteur)
             return {"ok": True, **resultat} if isinstance(resultat, dict) else {"ok": True, "resultats": resultat}

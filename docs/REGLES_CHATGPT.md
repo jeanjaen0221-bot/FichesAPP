@@ -221,6 +221,17 @@ Conventions 🔒 :
 | `reassort_lire` | `achats:preparer` | `restant?` (remplace ponctuellement le stock enregistré), `cible?` (`max`/`min`) | calculé sur le stock enregistré ; `reste_source` = stock / saisi / inconnu ; ne commande rien |
 | `achat_preparer` | `achats:preparer` | `fournisseur_id`, `lignes` (`boisson_id`, `quantite`), `note?`, `cle_idempotence` | brouillon ; aucun envoi |
 
+### Droits d'une connexion (OAuth)
+- Les métadonnées OAuth (`/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server/mcp`)
+  déclarent tous les droits, dont `stock:ecrire`.
+- Un client enregistré avant l'ajout d'un droit peut le demander (sa liste enregistrée est complétée à la lecture) ;
+  la page de consentement pré-coche les droits demandés et propose les autres décochés.
+- Les droits consentis sont enregistrés sur la connexion et font foi à chaque appel (ajout ou retrait depuis le site :
+  effet immédiat). Le renouvellement conserve ces droits ; il peut les restreindre, jamais les étendre.
+- Site, ChatGPT › Connexions : retirer = propriétaire ou administrateur ; ajouter = propriétaire seulement, avec son mot
+  de passe. Chaque changement est journalisé (`chatgpt.droits`).
+- Un outil refusé faute de droit renvoie `interdit` avec `details.droit_requis` et la marche à suivre.
+
 ### Stock de boissons
 Le stock réel est enregistré par boisson × emplacement (`grand_bar`, `reserve_cota`, `reserve_moins_4`, `reserve_boissons`,
 `frigo_salle`). `stock_min` / `stock_max` sont des seuils, jamais le stock. Un inventaire **remplace** les quantités comptées

@@ -298,3 +298,170 @@ def test_chatgpt_met_a_jour_le_stock(app_mcp, admin, session):
     assert lecteur.appeler("stock_lister")["ok"]
     refus = lecteur.appeler("stock_modifier", boisson_id=orval["id"], emplacement="grand_bar", quantite=1, version=99)
     assert refus["erreur"]["code"] == "interdit"
+
+
+# --------------------------------------------------------------- droits d'une connexion existante (stock:ecrire)
+
+ANCIENS_DROITS = ["lecture", "fiches:ecrire", "devis:preparer", "plaintes:preparer", "achats:preparer", "gmail:lire",
+                  "offline_access"]
+
+
+def _autoriser(http: TestClient, email: str, client: dict, demandes: list[str], coches: list[str]) -> tuple[dict, str]:
+    """Une autorisation complète pour un client déjà enregistré ; renvoie (jetons, page de consentement)."""
+    verificateur, defi = _pkce()
+    r = http.get("/mcp/authorize", params={
+        "response_type": "code", "client_id": client["client_id"], "redirect_uri": REDIRECTION,
+        "code_challenge": defi, "code_challenge_method": "S256", "state": "s", "scope": " ".join(demandes),
+        "resource": f"{BASE}/mcp"}, follow_redirects=False)
+    assert r.status_code == 302, r.text
+    assert "error=" not in r.headers["location"], r.headers["location"]
+    page_url = r.headers["location"]
+    page = http.get(page_url).text
+    demande = parse_qs(urlsplit(page_url).query)["demande"][0]
+    r = http.post("/mcp/connexion", data={"demande": demande, "email": email, "mot_de_passe": MOT_DE_PASSE,
+                                          "scope": coches}, follow_redirects=False)
+    assert r.status_code == 302, r.text
+    code = parse_qs(urlsplit(r.headers["location"]).query)["code"][0]
+    jetons = http.post("/mcp/token", data={
+        "grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECTION,
+        "client_id": client["client_id"], "code_verifier": verificateur, "resource": f"{BASE}/mcp"}).json()
+    assert "access_token" in jetons, jetons
+    return jetons, page
+
+
+def _ancien_client(http: TestClient) -> dict:
+    # Client enregistré avant l'ajout de « stock:ecrire » : ChatGPT réutilise cet enregistrement.
+    return http.post("/mcp/register", json={
+        "redirect_uris": [REDIRECTION], "client_name": "ChatGPT", "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+        "scope": " ".join(ANCIENS_DROITS)}).json()
+
+
+def _rafraichir(http: TestClient, client: dict, jetons: dict, scope: str | None = None) -> dict:
+    data = {"grant_type": "refresh_token", "refresh_token": jetons["refresh_token"], "client_id": client["client_id"],
+            "resource": f"{BASE}/mcp"}
+    if scope:
+        data["scope"] = scope
+    return http.post("/mcp/token", data=data).json()
+
+
+def test_metadonnees_declarent_stock_ecrire(app_mcp):
+    ressource = app_mcp.get("/.well-known/oauth-protected-resource/mcp").json()
+    serveur = app_mcp.get("/.well-known/oauth-authorization-server/mcp").json()
+    assert "stock:ecrire" in ressource["scopes_supported"]
+    assert "stock:ecrire" in serveur["scopes_supported"]
+
+
+def test_ancien_client_peut_obtenir_stock_ecrire_avec_consentement(app_mcp, admin):
+    client = _ancien_client(app_mcp)
+    # 1) ChatGPT redemande ses anciens droits : le nouveau est proposé, NON coché.
+    jetons, page = _autoriser(app_mcp, admin.email, client, ANCIENS_DROITS, ["lecture", "fiches:ecrire"])
+    assert 'value="stock:ecrire"' in page
+    assert 'value="stock:ecrire" checked' not in page and 'value="lecture" checked' in page
+    assert "stock:ecrire" not in jetons["scope"]  # rien d'accordé sans consentement
+    mcp = Mcp(app_mcp, jetons["access_token"])
+    refus = mcp.appeler("boisson_creer", nom="Orval")
+    assert refus["erreur"]["code"] == "interdit" and "FichesAPP" in refus["erreur"]["message"]
+    assert refus["erreur"]["details"]["droit_requis"] == "stock:ecrire"
+    # 2) Nouvelle autorisation en cochant le droit : il est accordé, transmis dans les jetons…
+    jetons, _ = _autoriser(app_mcp, admin.email, client, ANCIENS_DROITS, ["lecture", "stock:ecrire"])
+    assert set(jetons["scope"].split()) == {"lecture", "stock:ecrire", "offline_access"}
+    assert Mcp(app_mcp, jetons["access_token"]).appeler("boisson_creer", nom="Orval")["ok"]
+    # … et conservé au renouvellement.
+    nouveaux = _rafraichir(app_mcp, client, jetons)
+    assert set(nouveaux["scope"].split()) == {"lecture", "stock:ecrire", "offline_access"}
+    assert Mcp(app_mcp, nouveaux["access_token"]).appeler("boisson_creer", nom="Chimay")["ok"]
+    # 3) L'ancien client peut aussi demander explicitement le nouveau droit (plus d'« invalid_scope »).
+    jetons, page = _autoriser(app_mcp, admin.email, client, ["lecture", "stock:ecrire"], ["lecture", "stock:ecrire"])
+    assert 'value="stock:ecrire" checked' in page and "stock:ecrire" in jetons["scope"]
+
+
+def test_renouvellement_restreint_sans_jamais_etendre(app_mcp, admin):
+    client = _ancien_client(app_mcp)
+    jetons, _ = _autoriser(app_mcp, admin.email, client, ANCIENS_DROITS, ["lecture", "fiches:ecrire"])
+    restreint = _rafraichir(app_mcp, client, jetons, scope="lecture")
+    assert restreint["scope"].split() == ["lecture"]
+    mcp = Mcp(app_mcp, restreint["access_token"])
+    assert mcp.appeler("client_creer", nom="X", email="x@x.be")["erreur"]["code"] == "interdit"
+    # Demander au renouvellement un droit jamais accordé : refusé.
+    r = _rafraichir(app_mcp, client, jetons, scope="lecture stock:ecrire")
+    assert r.get("error") == "invalid_scope"
+    # Le jeton restreint ne peut pas « remonter » ses droits en se renouvelant.
+    assert _rafraichir(app_mcp, client, restreint, scope="lecture fiches:ecrire").get("error") == "invalid_scope"
+
+
+def test_gestion_des_droits_depuis_le_site(app_mcp, admin, session):
+    from albert.models import Audit, ConnexionChatGPT
+
+    from .conftest import _connecte, _utilisateur
+
+    client = _ancien_client(app_mcp)
+    jetons, _ = _autoriser(app_mcp, admin.email, client, ANCIENS_DROITS, ["lecture", "fiches:ecrire"])
+    site = _connecte(session, admin.email)
+    [c] = site.get("/api/chatgpt").json()["connexions"]
+    assert c["proprietaire"] and "stock:ecrire" in c["droits_disponibles"]
+    url = f"/api/chatgpt/connexions/{c['id']}/droits"
+    # Étendre : consentement explicite (mot de passe) du propriétaire.
+    assert site.put(url, json={"droits": ["lecture", "fiches:ecrire", "stock:ecrire"]}).status_code == 403
+    assert site.put(url, json={"droits": ["lecture", "fiches:ecrire", "stock:ecrire"],
+                               "mot_de_passe": "faux"}).status_code == 403
+    assert site.put(url, json={"droits": ["fiches:ecrire"], "mot_de_passe": MOT_DE_PASSE}).status_code == 422
+    assert site.put(url, json={"droits": ["lecture", "inconnu"], "mot_de_passe": MOT_DE_PASSE}).status_code == 422
+    r = site.put(url, json={"droits": ["lecture", "fiches:ecrire", "stock:ecrire"], "mot_de_passe": MOT_DE_PASSE})
+    assert r.status_code == 200 and "stock:ecrire" in r.json()["droits"]
+    # Effet immédiat sur le jeton déjà émis, et conservé au renouvellement.
+    assert Mcp(app_mcp, jetons["access_token"]).appeler("boisson_creer", nom="Orval")["ok"]
+    assert "stock:ecrire" in _rafraichir(app_mcp, client, jetons)["scope"].split()
+    # Réduire : sans mot de passe, effet immédiat ; « offline_access » conservé.
+    r = site.put(url, json={"droits": ["lecture"]})
+    assert r.status_code == 200
+    assert session.get(ConnexionChatGPT, __import__("uuid").UUID(c["id"])).scopes == ["lecture", "offline_access"]
+    assert Mcp(app_mcp, jetons["access_token"]).appeler("boisson_creer", nom="Duvel")["erreur"]["code"] == "interdit"
+    actions = [a.action for a in session.query(Audit).filter(Audit.objet_type == "connexion_chatgpt")]
+    assert actions.count("chatgpt.droits") == 2
+    # Un administrateur peut réduire la connexion d'un autre, jamais l'étendre ; les autres n'y ont pas accès.
+    _utilisateur(session, "autre@albert.test", "admin")
+    autre = _connecte(session, "autre@albert.test")
+    assert autre.put(url, json={"droits": ["lecture", "stock:ecrire"], "mot_de_passe": MOT_DE_PASSE}).status_code == 403
+    assert autre.put(url, json={"droits": ["lecture"]}).status_code == 200
+    _utilisateur(session, "equipe2@albert.test", "equipe", ["chatgpt"])
+    equipe = _connecte(session, "equipe2@albert.test")
+    assert equipe.put(url, json={"droits": ["lecture"]}).status_code == 404
+    # Une connexion coupée ne se modifie plus.
+    site.post(f"/api/chatgpt/connexions/{c['id']}/revoquer")
+    assert site.put(url, json={"droits": ["lecture", "stock:ecrire"], "mot_de_passe": MOT_DE_PASSE}).status_code == 422
+
+
+@pytest.mark.parametrize("droits", [["lecture"], ["lecture", "achats:preparer", "fiches:ecrire"]])
+def test_outils_stock_controles_d_acces(app_mcp, admin, droits):
+    jeton, _ = connecter(app_mcp, admin.email, droits)
+    mcp = Mcp(app_mcp, jeton)
+    for outil, args in [("stock_lister", {}), ("boissons_rechercher", {"recherche": "x"}), ("stock_historique", {}),
+                        ("stock_importer_apercu", {"lignes": [{"nom": "x", "emplacement": "grand_bar", "quantite": 1}]})]:
+        assert mcp.appeler(outil, **args)["ok"], outil
+    ecritures = [
+        ("stock_modifier", {"boisson_id": "00000000-0000-0000-0000-000000000000", "emplacement": "grand_bar",
+                            "quantite": 1, "version": 1}),
+        ("stock_importer_confirmer", {"lignes": [{"nom": "x", "emplacement": "grand_bar", "quantite": 1}],
+                                      "cle_idempotence": "k"}),
+        ("boisson_creer", {"nom": "Orval"}),
+        ("boisson_modifier", {"boisson_id": "00000000-0000-0000-0000-000000000000", "version": 1,
+                              "changements": {"stock_max": 4}}),
+    ]
+    for outil, args in ecritures:
+        r = mcp.appeler(outil, **args)
+        assert r["ok"] is False and r["erreur"]["code"] == "interdit", outil
+
+
+def test_compte_retire_coupe_les_outils_stock(app_mcp, admin, session):
+    # Le droit OAuth ne suffit pas : le compte doit toujours pouvoir utiliser ChatGPT (admin ou équipe autorisée).
+    from albert.models import Utilisateur
+
+    jeton, _ = connecter(app_mcp, admin.email, ["lecture", "stock:ecrire"])
+    mcp = Mcp(app_mcp, jeton)
+    u = session.get(Utilisateur, admin.id)
+    u.role = "compta"
+    session.commit()
+    r = app_mcp.post("/mcp/", headers=mcp.entetes, json={"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                                                         "params": {"name": "boisson_creer", "arguments": {"nom": "X"}}})
+    assert r.status_code == 401
