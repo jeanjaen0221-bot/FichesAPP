@@ -92,8 +92,11 @@ Tests : `cd backend && python -m pytest` · Vérification du site : `cd frontend
    authentification OAuth.
 3. ChatGPT ouvre la page de connexion du restaurant : se connecter et cocher les droits accordés
    (`lecture`, `fiches:ecrire`, `devis:preparer`, `plaintes:preparer`, `achats:preparer`, `stock:ecrire`, `gmail:lire`).
-   Un connecteur créé avant l'ajout d'un droit (ex. `stock:ecrire`) doit être reconnecté (ou supprimé puis recréé)
-   pour l'obtenir.
+   Les droits demandés par ChatGPT sont pré-cochés ; les autres (par ex. un droit ajouté depuis, comme
+   `stock:ecrire`) sont proposés décochés et ne sont accordés que si on les coche.
+   Une connexion existante se gère dans **ChatGPT › Connexions › Modifier les droits** : retirer un droit est immédiat ;
+   en ajouter un demande le mot de passe du propriétaire de la connexion (un administrateur peut seulement en retirer).
+   Les droits de la connexion s'appliquent aussitôt aux jetons déjà émis et sont conservés au renouvellement.
 4. Les consignes données à ChatGPT sont dans `backend/albert/mcp/consignes.txt` (envoyées automatiquement par le connecteur).
 
 ChatGPT ne peut **jamais** : valider ou transmettre un devis ou un bon, toucher aux prix ou aux formules, supprimer quoi que ce soit,
